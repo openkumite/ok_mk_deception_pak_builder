@@ -1,4 +1,5 @@
 //! Local OpenKumite fights and a model viewer using the player's converted disc.
+mod actor;
 mod body;
 mod book;
 mod grip;
@@ -7,8 +8,10 @@ mod movie;
 mod online;
 mod presentation;
 mod ring;
-mod roster;
-mod sound;
+pub mod roster;
+pub mod shelf;
+pub mod sound;
+pub mod stage;
 use online::Online;
 use roster::{
     ARCADE, COLUMNS, EXIT, FIGHTERS, FREE, GALLERY, LADDER, MENU, Menu, ONLINE, PRACTICE, Page, STAGES, TEAMS, VERSUS,
@@ -16,9 +19,11 @@ use roster::{
 use sound::Cue;
 use spar::{Mode, Spar};
 mod catalog;
-mod fx;
+pub mod fx;
 mod model;
 mod spar;
+/// A fighter of this game in a match with those of others.
+pub use spar::guest;
 mod ui;
 
 use anyhow::{Context, Result, ensure};
@@ -62,7 +67,7 @@ struct Position {
     item: usize,
 }
 
-struct Gallery {
+pub struct Gallery {
     sections: Vec<Section>,
     at: Position,
     preview: Preview,
@@ -547,7 +552,7 @@ impl Game for Gallery {
             let winner = game.round.winner().filter(|_| game.end != end);
             if let Some(i) = winner {
                 match game.end {
-                    33 => sound::winner(names[i]),
+                    33 => sound::winner(names[i]).into_iter().for_each(sound::Call::play),
                     200 if game.fatality() => Cue::Fatality.play(),
                     150 if !game.fatality() && game.round.players[i].hp == 100 => Cue::Flawless.play(),
                     _ => {}
@@ -601,6 +606,7 @@ impl Game for Gallery {
     }
 }
 
+#[cfg(all(target_os = "wasi", feature = "game"))]
 sdk::game!(Gallery);
 
 #[cfg(test)]

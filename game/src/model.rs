@@ -1,6 +1,7 @@
 //! Upload one selection at a time. Static scenery stays on the GPU. Animated meshes update only their vertices.
+use crate::actor::{self, Actor};
 use crate::body::{self, Body};
-use crate::grip::{self, Grip, Mount};
+use crate::grip::Grip;
 use crate::ring::{self, world};
 use anyhow::{Context, Result, anyhow, ensure};
 use glam::{Mat4, Quat, Vec2, Vec3};
@@ -8,12 +9,15 @@ use kumite_assets::console::formats::gltf_model::{self, ModelData};
 use kumite_sdk::scene::{self, Filter, Light, Scene, Surface, Vertex};
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::ops::Range;
+use std::sync::Arc;
 
-use crate::book::{Book, Fight};
+use crate::book::Book;
 use crate::catalog::{Archive, Asset, Item, cycle};
 use crate::fx::{self, Fx, Hold, Piece};
 use crate::moves::{self, Moves};
-use crate::spar::{DUSK, Finisher, INTRO, Motion, Player, Spar, Special};
+use crate::shelf::{Kit, Shelf, twin};
+use crate::spar::{DUSK, Finisher, INTRO, Motion, Player, Spar};
+use crate::stage::{self, Storm};
 
 struct Part {
     id: u32,
@@ -107,93 +111,10 @@ struct Animated {
     gone: bool,
 }
 
-/// A fighter as the match has them, for their pose.
-#[derive(Clone, Copy)]
-struct Actor {
-    player: Player,
-    /// Where the front of their clips points along the axis, and whether they are shown mirrored.
-    front: f32,
-    mirror: bool,
-    /// What they look at.
-    eyes: Vec3,
-    /// How far aside a finishing move has them.
-    aside: f32,
-}
-
-impl Actor {
-    fn new(game: &Spar, i: usize) -> Self {
-        let player = game.round.players[i];
-        let foe = game.round.players[player.foe];
-        let other = game.round.players[player.hitter];
-        // Paired clips are made in the attacker's own space, which the victim borrows.
-        let (front, mirror) = match player.motion {
-            Motion::Thrown => (-player.side, other.mirror),
-            Motion::Doomed => (player.side, other.mirror),
-            _ => (player.side, player.mirror),
-        };
-        let height = match foe.motion {
-            _ if foe.down() => 0.4,
-            Motion::Crouch | Motion::LowGuard => 1.15,
-            _ => 1.62,
-        };
-        let done = game.fatal[player.foe].filter(|_| player.motion == Motion::Doomed);
-        let aside = done.map_or(0., |f| f.aside);
-        Self { player, front: front as f32, mirror, eyes: world(foe.pos, foe.height() + height), aside }
-    }
-
-    fn place(&self) -> Mat4 {
-        let p = &self.player;
-        let turned = Mat4::from_rotation_y(ring::yaw(p.axis) + self.front * FRAC_PI_2)
-            * Mat4::from_scale(Vec3::new(if self.mirror { -1. } else { 1. }, 1., 1.));
-        Mat4::from_translation(world(p.pos, p.height()) + turned.transform_vector3(Vec3::X * self.aside)) * turned
-    }
-
-    /// How much of the way the head turns to the foe.
-    fn attention(&self) -> f32 {
-        let p = &self.player;
-        let time = (p.frame as f32 / 10.).min(1.);
-        match (p.motion.ready(), p.previous.0.ready()) {
-            (true, true) => 1.,
-            (true, false) => time,
-            (false, true) => 1. - time,
-            _ => 0.,
-        }
-    }
-}
-
 impl Animated {
     /// The skin's matrices in the model's own space, with the head turned to the foe.
     fn bones(&self, actor: &Actor) -> Vec<Mat4> {
-        let mut bones = self.moves.bones(&self.model, &self.clips, actor.player);
-        let share = actor.attention();
-        if share > 0. {
-            let eyes = actor.place().inverse().transform_point3(actor.eyes);
-            self.moves.look(&mut bones, eyes, share);
-        }
-        bones
-    }
-
-    /// The other of Noob and Smoke, who joins the winner: Noob drops from above, Smoke rises through the floor.
-    // shortcut: the program does this, not the scripts. The clips are the disc's, the times and the place are measured
-    // in a recording of the game; change here if they are ever known
-    fn partner(&self, tick: u32) -> Option<Vec<Mat4>> {
-        let tick = tick as f32;
-        let play = |end: &str, from: f32, again: bool| {
-            let clip = self.model.clips.iter().find(|(n, _)| n.ends_with(end))?.1;
-            let time = ((tick - from) / 30.).max(0.);
-            let time = if again { time % clip.duration } else { time.min(clip.duration) };
-            Some(gltf_model::pose(&self.model, Some(clip), time, false))
-        };
-        let (from, lands, enters, stands, up) = if self.style == 1 {
-            (18., 56., play("__SGU_NOOB_1B", 18., false)?, play("__BI_MALE_2", 56., false)?, 0.)
-        } else {
-            let up = -2.65 * (1. - (tick - 29.) / 35.).clamp(0., 1.);
-            (29., 72., play("__V_ERMAC_LOOP", 29., true)?, play("__BI_MALE_1_LOOP", 72., true)?, up)
-        };
-        let share = ((tick - lands) / 12.).clamp(0., 1.);
-        let place = Mat4::from_translation(Vec3::new(1.1, up, 0.45));
-        let both = enters.iter().zip(&stands).map(|(a, b)| place * (*a * (1. - share) + *b * share));
-        (tick >= from).then(|| both.collect())
+        actor.bones(&self.moves, &self.model, &self.clips)
     }
 
     /// Whether a weapon is in the hand in a finishing move.
@@ -286,11 +207,7 @@ impl Animated {
         // What they end it with they keep.
         let won = actor.filter(|a| a.player.won);
         let fatal = won.map(|a| if a.player.motion == Motion::Fatal { a.player.frame } else { u32::MAX });
-        self.armed = actor.is_some_and(|a| {
-            a.player.style == 2
-                && !a.player.motion.paired()
-                && !matches!(a.player.motion, Motion::Strike(7 | 8 | 12) | Motion::Win | Motion::Victory)
-        });
+        self.armed = actor.is_some_and(|a| a.armed());
         for i in 0..self.weapons.len() {
             let drawn = fatal.is_some_and(|f| self.drawn(i, f));
             // Baraka's blades are a part of him, in his arms until he needs them.
@@ -300,14 +217,12 @@ impl Animated {
                         let from = self.moves.cues.iter().find(|c| c.what == "draw").map_or(0., |c| c.at);
                         ((a.player.frame as f32 - from) / 18.).min(1.)
                     }
-                    Motion::Win | Motion::Victory => ((a.player.frame as f32 - 10.) / 18.).clamp(0., 1.),
-                    Motion::Strike(7 | crate::spar::CAST) => 1.,
-                    motion => f32::from(drawn || a.player.style == 2 && !motion.paired()),
+                    _ if drawn => 1.,
+                    _ => a.blades(),
                 });
-                let name = ["bone_000c", "bone_000d"][i];
-                if let Some(j) = self.model.joints.iter().position(|&n| self.model.nodes[n].name == name) {
-                    let (bind, size) = (self.model.inverse_bind[j], Vec3::new(out, 1., 1.) * out.min(0.05) * 20.);
-                    bones[j] = bones[j] * bind.inverse() * Mat4::from_scale(size) * bind;
+                if let Some(j) = actor::blade(&self.model, i) {
+                    let bind = self.model.inverse_bind[j];
+                    bones[j] = bones[j] * bind.inverse() * actor::drawn(out) * bind;
                 }
                 continue;
             }
@@ -364,7 +279,7 @@ impl Animated {
         self.both = false;
         let won = actor.and_then(|a| self.moves.book.since(&a.player));
         if self.parts.iter().any(|p| p.twin.is_some())
-            && let Some(bones) = won.and_then(|tick| self.partner(tick))
+            && let Some(bones) = won.and_then(|tick| actor::partner(&self.model, self.style, tick))
         {
             self.both = true;
             let bones: Vec<_> = bones.iter().map(|b| world * *b).collect();
@@ -434,38 +349,6 @@ pub enum Framing {
     Ring,
 }
 
-// Loose props and traps are stored in the stage mesh at the origin until the game places them.
-// Clear unplaced objects from the playable disc for every camera bearing.
-fn obscures_ring(triangle: [Vec3; 3]) -> bool {
-    let [a, b, c] = triangle;
-    let min = a.min(b).min(c);
-    let max = a.max(b).max(c);
-    let nearest = Vec2::new(min.x.max(0.) + max.x.min(0.), min.z.max(0.) + max.z.min(0.));
-    min.y < 3.1 && max.y > 0.075 && nearest.length_squared() < 5.15_f32.powi(2)
-}
-
-/// The console doubles the light baked into its scenery, where the converted colours stop at one. The dark stages
-/// get it back here, by how dark they are about the ring.
-fn expose(models: &mut [ModelData]) {
-    let still = models.iter().filter(|m| m.joints.is_empty());
-    let near = still.flat_map(|m| &m.vertices).filter(|v| Vec3::from(v.pos).length_squared() < 15f32.powi(2));
-    let (sum, count) = near.fold((0., 0.), |(sum, n), v| (sum + light(v.color), n + 1.));
-    // Twice the light is four times the squared value kept here.
-    let gain = (0.62 / (sum / f32::max(count, 1.)).max(0.01)).clamp(1., 1.9).powi(2);
-    for v in models.iter_mut().filter(|m| m.joints.is_empty()).flat_map(|m| &mut m.vertices) {
-        // Pure white is no baked light at all: skies, fires and glass.
-        if v.color[..3] != [1.; 3] {
-            for c in &mut v.color[..3] {
-                *c = (*c * gain).min(1.7);
-            }
-        }
-    }
-}
-
-fn light([r, g, b, _]: [f32; 4]) -> f32 {
-    (r.max(0.).sqrt() + g.max(0.).sqrt() + b.max(0.).sqrt()) / 3.
-}
-
 pub struct View {
     meshes: Vec<u32>,
     materials: u32,
@@ -481,67 +364,6 @@ pub struct View {
     pub steps: u32,
     fx: Fx,
     storm: Option<Storm>,
-}
-
-/// The Sky Temple's weather: it is dark there, until lightning.
-#[derive(Default)]
-struct Storm {
-    /// What gets the light.
-    dark: Vec<(u32, Vec<Vertex>)>,
-    flames: Vec<(u32, Vec<Vertex>)>,
-    bolts: Vec<(u32, Vec<Vertex>)>,
-    light: f32,
-    /// Where the bolt is.
-    way: Vec3,
-}
-
-impl Storm {
-    /// `next` is how many ticks lightning is away, below zero while it lasts.
-    // shortcut: the light, the bolt's place and the flames are made by eye after a recording of the game, for the
-    // program makes them there; change here if its numbers are ever known
-    fn show(&mut self, next: i32, tick: u32, eye: Vec3, target: Vec3, meshes: &mut Vec<u32>) {
-        let light = if next < 0 { LIT } else { DARK };
-        if light != self.light {
-            self.light = light;
-            for (id, points) in &self.dark {
-                let mut points = points.clone();
-                for p in &mut points {
-                    p.color[..3].iter_mut().for_each(|c| *c *= light);
-                }
-                scene::mesh_move(*id, &points);
-            }
-            if next < 0 {
-                // Somewhere ahead of the camera, behind all else.
-                let ahead = (target - eye).with_y(0.).normalize_or(Vec3::NEG_Z);
-                self.way = Quat::from_rotation_y((tick % 7) as f32 * 0.14 - 0.42) * ahead;
-                crate::sound::thunder(tick);
-            }
-        }
-        let bolt = next < 0 && next.rem_euclid(7) < 4;
-        for (id, points) in &self.bolts {
-            if !bolt {
-                meshes.retain(|m| m != id);
-                continue;
-            }
-            let turn = Quat::from_rotation_arc(Vec3::NEG_Z, self.way);
-            let at = eye.with_y(60.) + self.way * 220.;
-            let mut points = points.clone();
-            points.iter_mut().for_each(|p| p.pos = (at + turn * Vec3::from(p.pos)).into());
-            scene::mesh_move(*id, &points);
-        }
-        for (n, (id, points)) in self.flames.iter().enumerate() {
-            let low = points.iter().map(|p| p.pos[1]).fold(f32::MAX, f32::min);
-            let mut points = points.clone();
-            for p in &mut points {
-                let t = tick as f32 * 0.21 + n as f32 * 1.9 + p.pos[0].signum() * 0.8;
-                let up = p.pos[1] - low;
-                p.pos[1] = low + up * (0.95 + 0.2 * t.sin() + 0.1 * (t * 2.7).sin());
-                p.pos[0] += up * 0.06 * (t * 1.3).sin();
-                p.pos[2] += up * 0.06 * (t * 1.7).cos();
-            }
-            scene::mesh_move(*id, &points);
-        }
-    }
 }
 
 /// How many metres of a stage a finishing move leaves to see.
@@ -562,10 +384,6 @@ const PROPS: [(&str, &str); 8] = [
 const CURLS: usize = 6;
 /// How wide the camera of a finishing move sees, up and down: measured the same way.
 const LENS: f32 = 0.927;
-
-/// The stage's light, and that in lightning, of what the disc's colors give.
-const DARK: f32 = 0.54;
-const LIT: f32 = 0.88;
 
 impl Drop for View {
     fn drop(&mut self) {
@@ -598,23 +416,10 @@ impl View {
         let (mut low, mut high) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
         let mut models = files.iter().map(|file| Self::decode(file)).collect::<Result<Vec<_>>>()?;
         if framing == Framing::Ring {
-            expose(&mut models);
+            let id = files.first().and_then(|f| f.file.split('/').next()).unwrap_or_default();
+            view.fx.floor = stage::tidy(id, &mut models);
         }
-        for (file, mut model) in files.iter().zip(models) {
-            // The sand platform in Lost Warriors sits above the lower level.
-            if framing == Framing::Ring && file.file.starts_with("lostwarriors/") {
-                for v in &mut model.vertices {
-                    v.pos[1] -= 21.69;
-                }
-            }
-            // In Beetle Lair the glass case marks the centre of the room.
-            // The starting positions sit on the near side of the case.
-            if framing == Framing::Ring && file.file.starts_with("beetlelair/") {
-                for v in &mut model.vertices {
-                    v.pos[0] += 1.;
-                    v.pos[2] -= 8.2;
-                }
-            }
+        for model in models {
             view.add(model, &mut low, &mut high, framing == Framing::Ring, false)?;
         }
         ensure!(!view.meshes.is_empty() && low.is_finite() && high.is_finite(), "No visible geometry");
@@ -640,65 +445,21 @@ impl View {
         };
         let mut view = Self::load(&parts, Framing::Ring)?;
         view.animated.clear();
+        let shelf = Shelf::open(&crate::read)?;
         // The clips of the finishing moves are with one more model, on the same bones.
-        let mut deaths = ModelData::from_glb_with(&crate::read("fatalityanims/costume.glb")?, None, &|_| false)
-            .map_err(|e| anyhow!(e))?;
-        let mut common = ModelData::from_glb_with(&crate::read("misc_anims_list/costume.glb")?, None, &|_| false)
-            .map_err(|e| anyhow!(e))?;
-        let hands: grip::Shapes =
-            crate::read("hands.json").ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        // A pak without them has open hands.
-        let fit = |model: &mut ModelData, from: &str| {
-            let grips = crate::read(&format!("{from}/grips.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
-            grip::fit(model, &hands, &grips.unwrap_or_default());
-        };
-        fit(&mut deaths, "fatalityanims");
-        fit(&mut common, "misc_anims_list");
-        moves::finishers(&mut deaths, &common);
-        // A pak without them has no effects.
-        let files: fx::Files =
-            crate::read("effects.json").ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        // A pak without them plays by the general rules.
-        let books: std::collections::HashMap<String, Fight> =
-            crate::read("fights.json").ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut deaths = shelf.clips("fatalityanims")?;
+        moves::finishers(&mut deaths, &shelf.common);
+        let Shelf { files, books, .. } = &shelf;
         for fighter in fighters {
-            let main = fighter.models.iter().find(|m| m.name == "COSTUME").context("Missing fighter")?;
-            let bytes = crate::read(&main.file)?;
-            let mut model = ModelData::from_glb_with(&bytes, None, &|_| true).map_err(|e| anyhow!(e))?;
-            let id = fighter.name.trim_end_matches("_alt");
-            fit(&mut model, id);
-            let book = books.get(id).map(Book::new).unwrap_or_default();
-            let mut moves = moves::prepare(&bytes, &mut model, &common, book);
-            ensure!(!model.clips.is_empty() && !model.joints.is_empty(), "Missing fighter animations");
+            let Kit { mut model, mut moves, weapons: own, used, projectile, freeze, drink } =
+                shelf.fighter(&fighter.name)?;
             let mut weapons = Vec::new();
-            if moves.weapon_ready()
-                && let Some(f) = crate::roster::fighter(&fighter.name)
-                && f.weapon_style().is_some()
-            {
-                let key = match f.id {
-                    "mileena" => "SAI",
-                    "kenshi" => "NINJASWORD",
-                    _ => "WEAPON",
-                };
-                if let Some(asset) = fighter.models.iter().find(|a| a.name == key) {
-                    for mount in Mount::for_fighter(f.id) {
-                        let weapon = Self::decode(asset)?;
-                        if let Some(grip) = Grip::new(&model, &weapon, mount)
-                            && let Some(mesh) =
-                                view.add(weapon, &mut Vec3::default(), &mut Vec3::default(), false, true)?
-                        {
-                            weapons.push(Held { grip, mesh });
-                        }
-                    }
+            for (grip, weapon) in own {
+                if let Some(mesh) = view.add(weapon, &mut Vec3::default(), &mut Vec3::default(), false, true)? {
+                    weapons.push(Held { grip, mesh });
                 }
             }
-            // Only Shujinko's finishing move has two.
-            let used = if id == "shujinko" { 1 } else { weapons.len() };
-            if !weapons.is_empty() {
-                moves.measure(&model, &weapons.iter().take(used).map(|w| w.grip).collect::<Vec<_>>());
-            }
             // shortcut: a duel's finishing moves only, as the match has them.
-            let id = fighter.name.trim_end_matches("_alt");
             for (i, who) in fighters.iter().enumerate().filter(|_| fighters.len() == 2) {
                 // The script of whoever does it says how fast it goes, for both.
                 let id = who.name.trim_end_matches("_alt");
@@ -756,24 +517,13 @@ impl View {
             view.add(model, &mut Vec3::default(), &mut Vec3::default(), false, false)?;
             // These objects have their own meshes and materials on the DVD.
             // Keep them out of the scene until the corresponding move is active.
-            let projectile = match id {
-                "subzero" => Some("ICEBALL"),
-                "scorpion" => Some("SPEAR"),
-                "nightwolf" => Some("ARROW"),
-                "noobsmoke" => Some("NOOBSTAR"),
-                "dairou" | "ermac" => Some("PROJECTILE"),
-                "skab" => Some("SKULL"),
-                "sindel" => Some("PROJTILE"),
-                "tanya" => Some("BLADE"),
-                _ => None,
+            let canteen = drink.as_ref().is_some_and(|d| d.1);
+            let mut object = |model: Option<ModelData>| -> Result<Option<Rigid>> {
+                let Some(model) = model else { return Ok(None) };
+                view.add(model, &mut Vec3::default(), &mut Vec3::default(), false, true)
             };
-            let mut object = |key: &str| -> Result<Option<Rigid>> {
-                let Some(asset) = fighter.models.iter().find(|a| a.name == key) else { return Ok(None) };
-                view.add(Self::decode(asset)?, &mut Vec3::default(), &mut Vec3::default(), false, true)
-            };
-            let projectile = if let Some(key) = projectile { object(key)? } else { None };
-            let freeze = if id == "subzero" { object("ICEBLOCK")? } else { None };
-            let (gourd, canteen) = if id == "boraicho" { (object("GOURD")?, object("CANTEEN")?) } else { (None, None) };
+            let (projectile, freeze) = (object(projectile)?, object(freeze)?);
+            let drink = object(drink.map(|d| d.0))?;
             let mut props = vec![];
             for (n, cue) in moves.cues.iter().enumerate() {
                 let object = match cue.what.as_str() {
@@ -791,8 +541,8 @@ impl View {
             }
             let actor = view.animated.last_mut().context("Fighter unavailable")?;
             actor.props = props;
-            actor.canteen = canteen.is_some();
-            actor.drink = gourd.or(canteen);
+            actor.canteen = canteen;
+            actor.drink = drink;
             actor.projectile = projectile;
             actor.freeze = freeze;
             actor.moves = moves;
@@ -806,7 +556,19 @@ impl View {
             fighters.iter().enumerate().map(|(i, f)| (i, f.name.trim_end_matches("_alt"))).collect();
         owners.push((fx::STAGE, arena.name.as_str()));
         let floor = std::mem::take(&mut view.fx.floor);
-        view.fx = Fx::load(&files, &owners, &mut view.meshes, &mut view.materials)?;
+        view.fx = Fx::load(files, &owners, &crate::read, &mut |image, add| {
+            let material = view.materials;
+            let size = [image.width(), image.height()];
+            ensure!(scene::material(material, size, Filter::Smooth, image), "Texture rejected");
+            view.materials += 1;
+            let mesh = view.meshes.len() as u32;
+            let points = vec![Vertex { material: [1.; 4], ..Vertex::default() }; fx::ROOM * 4];
+            let indices: Vec<u32> = (0..fx::ROOM as u32).flat_map(|i| [0, 1, 2, 0, 2, 3].map(|n| i * 4 + n)).collect();
+            let surface = if add { Surface::Additive } else { Surface::Translucent };
+            ensure!(scene::mesh(mesh, material, surface, true, &points, &indices), "Mesh rejected");
+            view.meshes.push(mesh);
+            Ok(mesh)
+        })?;
         view.fx.floor = floor;
         Ok(view)
     }
@@ -873,36 +635,6 @@ impl View {
             let cap = model.prim_node(p).ends_with("_stumps").then(|| cut(&model, p)).flatten();
             let cap = cap.map(|joint| (joint, !caps.contains(&joint)));
             caps.extend(cap.map(|c| c.0));
-            // Chess floors, weapon indicators, unplaced scenery and alternate
-            // trap states occupy the same space as the playable arena.
-            if ring && let Some(tex) = p.texture.and_then(|i| model.images.get(i)) {
-                let name = tex.name.as_str();
-                if name.starts_with("kon_z_")
-                    || name.starts_with("dka_artifact")
-                    || name.starts_with("yy_b_")
-                    || name.starts_with("dka_claw")
-                    || name.contains("_mrbl_")
-                    || name.starts_with("zone_")
-                    || matches!(
-                        name,
-                        "bl_beetle"
-                            | "bl_hole2"
-                            | "bl_thoraxe"
-                            | "good_warning"
-                            | "bad_warning"
-                            | "dka_gem"
-                            | "cy_shadow"
-                            | "cp_bladed"
-                            | "yy_g_boat"
-                            | "st_bolt"
-                            | "st_electric"
-                            | "warhammer"
-                    )
-                    || (name == "lm_rock1" && p.count < 150)
-                {
-                    continue;
-                }
-            }
             let first = p.first_index as usize;
             let indices = model.indices.get(first..first + p.count as usize).context("Bad primitive")?;
             let Some(&base) = indices.iter().min() else { continue };
@@ -918,46 +650,7 @@ impl View {
             if two && tex.starts_with("nb_") {
                 vertices.iter_mut().for_each(|v| v.material[..2].copy_from_slice(&[0.6, 10.]));
             }
-            // A prop the disc leaves at the origin goes as a whole, with what of it lies on the floor.
-            let wide = vertices.iter().map(|v| v.pos[0].hypot(v.pos[2])).fold(0., f32::max);
-            let tall = vertices.iter().map(|v| v.pos[1]).fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)));
-            let solid = tall.1 > 0.02 || wide < 1. && tall.0 < -0.1 && tall.1 > -0.01;
-            let bolt = tex == "st_lightning01";
-            if ring && wide < 3.8 && tall.0 < 3. && solid {
-                continue;
-            }
-            // The outer walls of the Dragon King's hall carry no light: they get what the rest of it has.
-            let wall = |t: &str| ["dka_marble", "dka_pillar", "dka_window"].iter().any(|w| t.starts_with(w));
-            if ring
-                && p.texture.is_some_and(|t| wall(&model.images[t].name))
-                && vertices.iter().all(|v| v.color[..3] == [1.; 3])
-            {
-                for v in vertices.iter_mut() {
-                    v.color[..3].fill(0.12);
-                }
-            }
-            // A strip restart between far pieces, such as opposite trees in the Courtyard, draws a sliver across
-            // the stage: one of a few triangles many times longer than the rest.
-            let length = |t: [Vec3; 3]| t[0].distance(t[1]).max(t[1].distance(t[2])).max(t[2].distance(t[0]));
-            let corners = |t: &[u32; 3]| t.map(|i| Vec3::from(vertices[(i - base) as usize].pos));
-            let mut lengths: Vec<_> = indices.as_chunks::<3>().0.iter().map(|t| length(corners(t))).collect();
-            lengths.sort_by(f32::total_cmp);
-            let nth = |n: usize| lengths.get(n).copied().unwrap_or_default();
-            let join = (nth(lengths.len() / 2) * 8.).max(nth(lengths.len().saturating_sub(5)) * 1.6).max(14.);
-            let mut local = Vec::with_capacity(indices.len());
-            for triangle in indices.as_chunks::<3>().0 {
-                let ix = triangle.map(|i| i - base);
-                let tri = ix.map(|i| Vec3::from(vertices[i as usize].pos));
-                if !ring || bolt || !obscures_ring(tri) && length(tri) <= join {
-                    if ring && tri.iter().all(|p| (-0.1..0.3).contains(&p.y)) && tri[0].distance(tri[1]) > 0. {
-                        self.fx.floor.push(tri);
-                    }
-                    local.extend(ix);
-                }
-            }
-            if local.is_empty() {
-                continue;
-            }
+            let local: Vec<_> = indices.iter().map(|i| i - base).collect();
             let (material, soft_alpha) = p.texture.and_then(|i| materials.get(i)).copied().unwrap_or((white, false));
             let surface = if !model.joints.is_empty() {
                 Surface::Actor
@@ -970,24 +663,14 @@ impl View {
                 Surface::Scenery
             };
             let id = self.meshes.len() as u32;
-            let storm = self.storm.as_mut().filter(|_| ring && !matches!(tex, "st_sky02" | "st_cloud"));
+            let storm = self.storm.as_mut().filter(|_| ring).and_then(|s| s.of(tex));
             let moves = moving || storm.is_some();
             ensure!(scene::mesh(id, material, surface, moves, vertices, &local), "Mesh rejected");
             self.meshes.push(id);
             if let Some(storm) = storm {
-                let list = match tex {
-                    "st_lightning01" => &mut storm.bolts,
-                    "st_fire" => &mut storm.flames,
-                    _ => &mut storm.dark,
-                };
-                list.push((id, vertices.to_vec()));
+                storm.push((id, vertices.to_vec()));
             }
-            let twin = match tex {
-                _ if !two => None,
-                "body_remix" | "head" | "robo_stump" => Some(1),
-                t if t.starts_with("sm_") => Some(1),
-                _ => Some(0),
-            };
+            let twin = twin(&model, tex);
             parts.push(Part { id, vertices: range, material, surface, indices: local, cap, twin });
         }
         if rigid {
@@ -1043,7 +726,7 @@ impl View {
 
     pub fn configure(&self, game: &mut Spar) {
         for (i, actor) in self.animated.iter().enumerate() {
-            game.round.books[i] = actor.moves.book.clone();
+            game.round.books[i] = Arc::new(actor.moves.book.clone());
             game.fatal[i] = actor.moves.finish;
             game.round.players[i].style_count = if actor.weapons.is_empty() { 2 } else { 3 };
             game.round.players[i].style %= game.round.players[i].style_count;
@@ -1059,7 +742,7 @@ impl View {
                     continue;
                 }
                 let [Some(a), Some(b)] = [i, j].map(|i| {
-                    let actor = Actor::new(game, i);
+                    let actor = Actor::of(game, i);
                     let fighter = self.animated.get(i)?;
                     let body = fighter.body.as_ref()?;
                     let pose =
@@ -1085,7 +768,7 @@ impl View {
 
     #[cfg(test)]
     pub fn flashing(&self) -> bool {
-        self.storm.as_ref().is_some_and(|s| s.light == LIT)
+        self.storm.as_ref().is_some_and(Storm::lit)
     }
 
     /// Whether the winner's other half is there.
@@ -1237,30 +920,10 @@ impl View {
         }
     }
 
-    /// From the hand that throws a spear to where that is: in the air, in the other, or, in a victory, at the camera.
+    /// The rope of a spear.
     fn spear(&self, game: &Spar, i: usize, eye: Vec3) -> Option<(Vec3, Vec3)> {
-        let round = &game.round;
-        let p = round.players.get(i)?;
-        let hand = self.animated[i].at(24);
-        let thrown = matches!(p.special, Special::Spear(_));
-        let to = if let Some(shot) = round.shots[i].filter(|s| matches!(s.kind, Special::Spear(_))) {
-            world(shot.pos, 1.43)
-        } else if let foe = &round.players[p.foe]
-            && thrown
-            && (foe.hitter, foe.motion) == (i, Motion::Stagger)
-            && foe.speed != 0
-        {
-            // It pulls them in, its shaft out of the chest.
-            let chest = self.animated[p.foe].at(9);
-            chest + (hand - chest).normalize_or_zero() * 0.25
-        } else if p.motion == Motion::Win {
-            // A little below the lens.
-            let lens = eye + (self.center - eye).normalize_or(Vec3::NEG_Z) * 0.8 - Vec3::Y * 0.1;
-            hand.lerp(lens, round.books[i].victory.spear(p.frame)?)
-        } else {
-            return None;
-        };
-        Some((hand, to))
+        let chest = self.animated[game.round.players.get(i)?.foe].at(9);
+        actor::spear(&game.round, i, self.animated[i].at(24), chest, (eye, self.center))
     }
 
     /// Where each object of the finishing move is, if it is there.
@@ -1353,7 +1016,7 @@ impl View {
             // The victory carries them off their place: the camera goes with their hips.
             let hips = |i: usize| {
                 let fighter = self.animated.get(i)?;
-                let place = Actor::new(game, i);
+                let place = Actor::of(game, i);
                 let bones = fighter.moves.bones(&fighter.model, &fighter.clips, place.player);
                 Some((fighter.body.as_ref()?.pose(&bones, place.place())[0], place.place()))
             };
@@ -1370,17 +1033,9 @@ impl View {
             {
                 let (sin, cos) = self.angle.sin_cos();
                 let (up, flat) = self.pitch.sin_cos();
-                let mut eye = self.center + Vec3::new(sin * flat, up, cos * flat) * self.distance;
-                for shot in &book.victory.shots {
-                    let Some((at, point, share)) = shot.view(tick as f32) else { continue };
-                    let along = if shot.walks { (hips - place.w_axis.truncate()).with_y(0.) } else { Vec3::ZERO };
-                    eye = eye.lerp(place.transform_point3(at) + along, share);
-                    self.center = self.center.lerp(place.transform_point3(point) + along, share);
-                }
-                let ahead = (self.center - eye).normalize_or(Vec3::NEG_Z);
-                let jolt = book.victory.jolt(tick);
-                eye += ahead * jolt.x + ahead.cross(Vec3::Y) * jolt.y * 0.3;
-                self.center += ahead.cross(Vec3::Y) * jolt.y;
+                let from = self.center + Vec3::new(sin * flat, up, cos * flat) * self.distance;
+                let (eye, center) = book.victory.camera(tick, place, hips, (from, self.center));
+                self.center = center;
                 let way = eye - self.center;
                 self.distance = way.length();
                 self.angle = way.x.atan2(way.z);
@@ -1390,7 +1045,7 @@ impl View {
             if let Some(i) = players.iter().position(|p| p.motion == Motion::Fatal)
                 && let Some(shot) = &self.animated[i].moves.shot
             {
-                let place = Actor::new(game, i).place();
+                let place = Actor::of(game, i).place();
                 // Its height is from the floor.
                 let place = Mat4 { w_axis: place.w_axis.with_y(0.), ..place };
                 let (at, way) = shot.view(players[i].frame as f32);
@@ -1404,7 +1059,7 @@ impl View {
             self.tick = game.round.ticks;
         }
         for (i, a) in self.animated.iter_mut().enumerate() {
-            let actor = spar.filter(|game| i < game.round.players.len()).map(|game| Actor::new(game, i));
+            let actor = spar.filter(|game| i < game.round.players.len()).map(|game| Actor::of(game, i));
             a.pose(self.tick, actor, self.center);
         }
         let steps = std::mem::take(&mut self.steps).min(8);
@@ -1434,7 +1089,7 @@ impl View {
                 }
             };
             for _ in 0..steps {
-                self.fx.step(game, &cues, &joints, eye, ahead);
+                self.fx.step(Some(&game.round), &cues, &joints, eye, ahead);
             }
         }
         let mut scene = Scene::new(eye.into(), self.center.into(), lens);
@@ -1479,7 +1134,15 @@ impl View {
             }
         }
         if let Some(storm) = &mut self.storm {
-            storm.show(self.fx.storm, self.tick, eye, self.center, &mut scene.meshes);
+            let seen = storm.show(self.fx.storm, self.tick, eye, self.center, &mut |id, points| {
+                scene::mesh_move(id, points);
+            });
+            if seen.strikes {
+                crate::sound::thunder(self.tick).play();
+            }
+            if !seen.bolt {
+                scene.meshes.retain(|m| storm.bolts.iter().all(|b| b.0 != *m));
+            }
         }
         self.fx.draw(eye, self.center, &mut scene.meshes);
         let held: Vec<_> = (0..self.animated.len()).map(|i| self.held(spar, i)).collect();
@@ -1509,15 +1172,9 @@ impl View {
                 }
             }
             if let Some(mesh) = &mut actor.projectile {
-                if let Some((from, to)) = spears[i] {
-                    let way = (to - from).normalize_or(Vec3::Z);
-                    mesh.place(Mat4::from_rotation_translation(Quat::from_rotation_arc(Vec3::Z, way), to));
-                } else if let Some(shot) = spar.and_then(|game| game.round.shots[i]) {
-                    let height = if matches!(shot.kind, Special::Ground(_)) { 0.3 } else { 1.23 };
-                    let rot = Mat4::from_rotation_y(ring::yaw(shot.velocity) + FRAC_PI_2);
-                    mesh.place(Mat4::from_translation(world(shot.pos, height)) * rot);
-                } else {
-                    hide(mesh)
+                match actor::projectile(spears[i], spar.and_then(|game| game.round.shots[i])) {
+                    Some(place) => mesh.place(place),
+                    None => hide(mesh),
                 }
             }
             for ((n, mesh), place) in actor.props.iter_mut().zip(&held[i]) {
@@ -1530,29 +1187,18 @@ impl View {
             if let Some(mesh) = &mut actor.drink {
                 let tick = spar.and_then(|game| Some((game.round.players.get(i)?, game.round.books.get(i)?)));
                 let tick = tick.and_then(|(p, book)| book.since(p));
-                let cue = actor.moves.book.victory.cues.iter().find(|c| c.what == "drink");
-                if let Some(cue) = cue.filter(|c| tick.is_some_and(|t| t as f32 >= c.at)) {
-                    let hand = actor.numbers.iter().position(|n| *n == Some(cue.joint)).unwrap_or(0);
+                if let Some((joint, held)) = tick.and_then(|t| actor::drink(&actor.moves.book, t, actor.canteen)) {
+                    let hand = actor.numbers.iter().position(|n| *n == Some(joint)).unwrap_or(0);
                     let hand = actor.world[hand] * actor.model.inverse_bind[hand].inverse();
-                    let held = if actor.canteen {
-                        // Its neck is where the hand is. How it is turned is made after a recording of the game.
-                        Mat4::from_rotation_z(3.95)
-                    } else {
-                        // `gourd_ang` and `gourd_pos` of the disc.
-                        Mat4::from_translation(Vec3::new(-0.2, -0.15, -0.1)) * Mat4::from_rotation_x(1.1)
-                    };
                     mesh.place(hand * held);
                 } else {
                     hide(mesh)
                 }
             }
             if let Some(mesh) = &mut actor.freeze {
-                let ice =
-                    |(n, p): &(usize, &Player)| p.motion == Motion::Frozen && p.hitter == i || *n == i && p.cloned();
-                if let Some((_, p)) = spar.and_then(|game| game.round.players.iter().enumerate().find(ice)) {
-                    mesh.place(Mat4::from_translation(world(p.pos, 0.)) * Mat4::from_rotation_y(ring::yaw(p.axis)));
-                } else {
-                    hide(mesh)
+                match spar.and_then(|game| actor::ice(&game.round, i)) {
+                    Some(place) => mesh.place(place),
+                    None => hide(mesh),
                 }
             }
         }

@@ -7,12 +7,17 @@ use anyhow::{Context, Result, ensure};
 use ok_converter_common::{disc::Iso, io::DiscFile};
 use ok_pak_common::builder::{Job, Vfs};
 
-pub fn convert(track: &dyn DiscFile, job: &Job, out: &dyn Vfs) -> Result<()> {
+pub fn sounds(track: &dyn DiscFile, job: &Job, out: &dyn Vfs) -> Result<()> {
     let mut iso = Iso::open(track)?;
     if let Some((lba, len)) = iso.find("SNDSPS2/MSLASSET.MS2") {
         (job.log)("[media] Reading the announcer, combat effects and stereo music");
         msl::convert(&mut iso, lba, len, out)?;
     }
+    Ok(())
+}
+
+pub fn movies(track: &dyn DiscFile, job: &Job, out: &dyn Vfs) -> Result<()> {
+    let mut iso = Iso::open(track)?;
     for movie in ["LOGOW", "OPENINGW", "TITLEW", "QUADW"] {
         if let Some((lba, len)) = iso.find(&format!("MOVIEPS2/{movie}.SFD")) {
             (job.log)(&format!("[media] Reading {movie}.SFD"));

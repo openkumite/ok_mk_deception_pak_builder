@@ -5,8 +5,9 @@ mod fights;
 mod grips;
 mod media;
 use anyhow::{Result, ensure};
+use ok_converter_common::io::DiscFile;
 use ok_mk_deception_converter::pack;
-use ok_pak_common::builder::{Game, Input, InputKind, Job, Out, Pak, PakBuilder, Renamed, Sources};
+use ok_pak_common::builder::{Game, Input, InputKind, Job, Out, Pak, PakBuilder, Renamed, Sources, Vfs};
 
 const LOGIC: &[u8] = include_bytes!("../logic/mk_deception.wasm");
 const TITLE: &str = "Mortal Kombat: Deception";
@@ -30,6 +31,15 @@ pub const GAME: Game = Game {
         optional: &[],
     }],
 };
+
+/// All a match needs beside the converter's archives, for this game's pak and for others with its fighters: moves,
+/// effects and grips go to the `archives`, sounds and music to `media`.
+pub fn add(disc: &dyn DiscFile, job: &Job, archives: &dyn Vfs, media: &dyn Vfs) -> Result<()> {
+    media::sounds(disc, job, media)?;
+    fights::convert(disc, archives)?;
+    effects::convert(disc, archives)?;
+    grips::convert(disc, archives)
+}
 
 pub struct Deception;
 
@@ -60,10 +70,8 @@ impl PakBuilder for Deception {
         let pak = Pak::new(&GAME, LOGIC, job, out)?;
         // Work folders list files in name order, independent of the conversion threads' completion order.
         pak.take(&files)?;
-        media::convert(disc.data()?, job, &pak)?;
-        fights::convert(disc.data()?, &pak)?;
-        effects::convert(disc.data()?, &pak)?;
-        grips::convert(disc.data()?, &pak)?;
+        add(disc.data()?, job, &pak, &pak)?;
+        media::movies(disc.data()?, job, &pak)?;
         pak.finish()
     }
 }

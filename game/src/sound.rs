@@ -29,16 +29,36 @@ pub enum Cue {
     Fatality,
 }
 
-fn call(id: impl std::fmt::Display, volume: f32, voice: Option<u8>) {
-    let path = format!("assets/sfx/{id}.wav");
-    if sdk::file_size(&path).is_some() {
-        sdk::sound_file(SoundFile { path: &path, volume, speed: 1., voice, loop_at: None });
+/// A recording of the disc by its number (or a voice by its fighter and number), and how it is played.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Call {
+    pub id: String,
+    pub volume: f32,
+    pub voice: Option<u8>,
+}
+
+fn call(id: impl std::fmt::Display, volume: f32, voice: Option<u8>) -> Call {
+    Call { id: id.to_string(), volume, voice }
+}
+
+impl Call {
+    pub fn play(self) {
+        self.play_from("assets");
+    }
+
+    /// `root` is where the pak has this game's sounds.
+    pub fn play_from(self, root: &str) {
+        let path = format!("{root}/sfx/{}.wav", self.id);
+        if sdk::file_size(&path).is_some() {
+            let Self { volume, voice, .. } = self;
+            sdk::sound_file(SoundFile { path: &path, volume, speed: 1., voice, loop_at: None });
+        }
     }
 }
 
 /// One of the disc's six thunderclaps.
-pub fn thunder(any: u32) {
-    call(312 + any % 6, 0.5, None);
+pub fn thunder(any: u32) -> Call {
+    call(312 + any % 6, 0.5, None)
 }
 
 /// The throw of the spear is recorded four times as quiet as the others.
@@ -48,23 +68,33 @@ fn level(id: &str) -> f32 {
 
 impl Cue {
     pub fn play(self) {
+        self.calls().into_iter().for_each(Call::play);
+    }
+
+    pub fn calls(self) -> Vec<Call> {
         // US announcer names are in roster order, with separate Noob,
         // Smoke and team entries. Wins occupy the following table, with the
         // team in two orders and two takes: a recording of the game has 133.
         const NAMES: [usize; 24] =
             [78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 96, 97, 98, 99, 104, 101, 102];
-        match self {
+        vec![match self {
             Self::Name(i) | Self::Winner(i) => {
-                if let Some(&n) = NAMES.get(i) {
-                    call(
-                        if matches!(self, Self::Winner(_)) { if n == 104 { 133 } else { n + 27 } } else { n },
-                        0.87,
-                        Some(1),
-                    )
-                }
+                let Some(&n) = NAMES.get(i) else { return vec![] };
+                let won = matches!(self, Self::Winner(_));
+                call(
+                    if !won {
+                        n
+                    } else if n == 104 {
+                        133
+                    } else {
+                        n + 27
+                    },
+                    0.87,
+                    Some(1),
+                )
             }
             Self::Round(n) if (1..=6).contains(&n) => call(71 + usize::from(n), 0.85, Some(1)),
-            Self::Round(_) => {}
+            Self::Round(_) => return vec![],
             Self::Finish(her) => call(22 + usize::from(her), 0.9, Some(1)),
             Self::Flawless => call(24, 0.9, Some(1)),
             Self::Fatality => call(25, 0.95, Some(1)),
@@ -78,20 +108,20 @@ impl Cue {
             Self::Ice => call(784, 0.65, None),
             Self::Freeze => call(786, 0.74, None),
             Self::Spear => call(711, level("711"), None),
-            Self::SpearHit => {
-                call(712, 0.8, None);
-                call(713, 0.8, Some(3));
-            }
+            Self::SpearHit => return vec![call(712, 0.8, None), call(713, 0.8, Some(3))],
             Self::Bolt => call(3350, 0.57, None),
             Self::Weapon => call(3355, 0.52, None),
-        }
+        }]
     }
 }
-pub fn winner(id: &str) {
+/// Who wins, by the announcer.
+pub fn winner(id: &str) -> Vec<Call> {
     if let Some(n) = FIGHTERS.iter().position(|f| f.id == id.trim_end_matches("_alt")) {
-        Cue::Winner(n).play();
+        Cue::Winner(n).calls()
     } else if id == "dragonking" {
-        call(134, 0.87, Some(1));
+        vec![call(134, 0.87, Some(1))]
+    } else {
+        vec![]
     }
 }
 
@@ -187,55 +217,60 @@ fn voice_bank(fighter: &str) -> Option<&'static str> {
 }
 
 pub fn movement(round: &Round, fighters: &[&str], arena: &str) {
-    for (i, p) in round.players.iter().enumerate() {
-        if matches!(p.motion, Motion::Forward | Motion::Back | Motion::Circle(_) | Motion::Dash(_))
-            && p.frame % 16 == 3
-            && p.height() == 0.
-        {
-            let step = match arena {
-                "skytemple" | "slaughterhouse" => 3420,
-                "livingforest" | "fallingcliff" | "dragonmountain" => 3404,
-                "dka" | "courtyard" | "kuatanpalace" | "fortress" => 3412,
-                _ => 3396,
-            };
-            call(step + (p.frame as usize / 16 + i) % 4, 0.22, None);
-        }
-        let Some(bank) = voice_bank(fighters[i]) else { continue };
-        let slot = if let Some(h) = round.impacts[i]
-            && h.age == 0
-            && !h.blocked
-        {
-            if p.hp == 0 || matches!(p.motion, Motion::Fall | Motion::Launch) {
-                34
-            } else {
-                [12, 15, 19][round.ticks as usize % 3]
-            }
-        } else if let Motion::Strike(button) = p.motion
-            && p.frame == 0
-        {
-            [0, 1, 3, 6][button % 4]
-        } else {
-            continue;
-        };
-        call(format_args!("{bank}/{slot}"), 0.48, Some(4 + i as u8));
+    for (i, fighter) in fighters.iter().enumerate().take(round.players.len()) {
+        moves(round, i, fighter, arena).into_iter().for_each(Call::play);
     }
+}
+
+/// The step and the voice of one of them in this tick.
+pub fn moves(round: &Round, i: usize, fighter: &str, arena: &str) -> Vec<Call> {
+    let (p, mut calls) = (&round.players[i], vec![]);
+    if matches!(p.motion, Motion::Forward | Motion::Back | Motion::Circle(_) | Motion::Dash(_))
+        && p.frame % 16 == 3
+        && p.height() == 0.
+    {
+        let step = match arena {
+            "skytemple" | "slaughterhouse" => 3420,
+            "livingforest" | "fallingcliff" | "dragonmountain" => 3404,
+            "dka" | "courtyard" | "kuatanpalace" | "fortress" => 3412,
+            _ => 3396,
+        };
+        calls.push(call(step + (p.frame as usize / 16 + i) % 4, 0.22, None));
+    }
+    let slot = if let Some(h) = round.impacts[i]
+        && h.age == 0
+        && !h.blocked
+    {
+        let lost = p.hp == 0 || matches!(p.motion, Motion::Fall | Motion::Launch);
+        Some(if lost { 34 } else { [12, 15, 19][round.ticks as usize % 3] })
+    } else if let Motion::Strike(button) = p.motion
+        && p.frame == 0
+    {
+        Some([0, 1, 3, 6][button % 4])
+    } else {
+        None
+    };
+    if let (Some(bank), Some(slot)) = (voice_bank(fighter), slot) {
+        calls.push(call(format_args!("{bank}/{slot}"), 0.48, Some(4 + i as u8)));
+    }
+    calls
 }
 
 /// The sounds of a victory, when the round's own time stands still.
 pub fn victory(round: &Round, fighters: &[&str]) {
-    for (i, (p, book)) in
-        round.players.iter().zip(&round.books).enumerate().filter(|(_, (p, _))| p.motion == Motion::Win)
-    {
-        for c in book.victory.cues.iter().filter(|c| c.at as u32 == p.frame) {
-            match c.what.as_str() {
-                "sound" => call(&c.name, level(&c.name), None),
-                "voice" => {
-                    if let Some(bank) = voice_bank(fighters[i]) {
-                        call(format_args!("{bank}/{}", c.name), 0.7, Some(4 + i as u8));
-                    }
-                }
-                _ => {}
-            }
-        }
+    for (i, fighter) in fighters.iter().enumerate().take(round.players.len()) {
+        won(round, i, fighter).into_iter().for_each(Call::play);
     }
+}
+
+/// Those of one of them.
+pub fn won(round: &Round, i: usize, fighter: &str) -> Vec<Call> {
+    let p = &round.players[i];
+    let cues = round.books[i].victory.cues.iter().filter(|c| p.motion == Motion::Win && c.at as u32 == p.frame);
+    let sound = |c: &crate::fx::Cue| match c.what.as_str() {
+        "sound" => Some(call(&c.name, level(&c.name), None)),
+        "voice" => Some(call(format_args!("{}/{}", voice_bank(fighter)?, c.name), 0.7, Some(4 + i as u8))),
+        _ => None,
+    };
+    cues.filter_map(sound).collect()
 }

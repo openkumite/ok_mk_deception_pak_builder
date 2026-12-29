@@ -5,6 +5,9 @@ use crate::ring::{self, Camera};
 use crate::sound::Cue;
 use glam::Vec2;
 use kumite_sdk::{self as sdk, Input, Key, button::*};
+use std::sync::Arc;
+
+pub mod guest;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Motion {
@@ -211,6 +214,11 @@ impl Special {
         self.action() == CAST && !matches!(self, Self::Spear(_)) || matches!(self, Self::Charge(_))
     }
 
+    /// It is where the foe is, however far.
+    fn reaches(self) -> bool {
+        matches!(self, Self::Slam(_) | Self::Quake(_) | Self::Stun(_))
+    }
+
     /// Nothing the foe could be hit by, nor a thing to do while they are near.
     fn quiet(self) -> bool {
         matches!(self, Self::Parry(_) | Self::Clone(_) | Self::Heal(_) | Self::Hide(_) | Self::Ward)
@@ -279,7 +287,7 @@ pub const LOW: usize = 3;
 pub const UPPER: usize = 4;
 pub const SWEEP: usize = 5;
 const AIR: usize = 6;
-const RUSH: usize = 7;
+pub const RUSH: usize = 7;
 pub const CAST: usize = 8;
 const CROSS: usize = 9;
 pub const ROUNDHOUSE: usize = 10;
@@ -379,6 +387,8 @@ pub struct Player {
     cancel: bool,
     stun: u32,
     last_hit: u32,
+    /// What their own move sounds like, until somebody plays it.
+    cue: Option<Cue>,
 }
 
 impl Player {
@@ -426,6 +436,7 @@ impl Player {
             cancel: false,
             stun: 0,
             last_hit: 0,
+            cue: None,
         }
     }
 
@@ -552,7 +563,7 @@ impl Player {
             if self.tap.0 == tap && self.tap.1 > 0 {
                 self.set(Motion::Dash(if tap == forward { 1 } else { -1 }));
                 self.tap = (0, 0);
-                Cue::Swing(false).play();
+                self.cue = Some(Cue::Swing(false));
             } else {
                 self.tap = (tap, 13);
             }
@@ -587,7 +598,7 @@ impl Player {
             self.special = command.or(short.map(|s| s.kind)).unwrap_or(self.first);
             if self.special == Special::Ward {
                 (self.ward, self.rest, self.cooldown) = (WARD, WARD, WARD);
-                Cue::Swing(false).play();
+                self.cue = Some(Cue::Swing(false));
                 return;
             }
             Some(self.special.action())
@@ -645,7 +656,7 @@ impl Player {
             self.previous = (self.motion, self.frame, self.style);
             self.frame = 0;
             self.style = (self.style + 1) % self.style_count;
-            Cue::Swing(false).play();
+            self.cue = Some(Cue::Swing(false));
         }
     }
 
@@ -798,12 +809,11 @@ impl Player {
             self.buffer = self.queue[0].take().map(|n| (n, 60));
             self.queue.rotate_left(1);
             if i != CAST {
-                if self.style == 2 {
+                self.cue = Some(if self.style == 2 {
                     Cue::Weapon
                 } else {
                     Cue::Swing(matches!(i, KICK | LOW_KICK | HEAVY | SWEEP | ROUNDHOUSE))
-                }
-                .play();
+                });
             }
         } else if self.air == 0 {
             self.queue = [None; 6];
@@ -843,6 +853,16 @@ pub struct Shot {
     pub kind: Special,
 }
 
+impl Shot {
+    pub fn height(&self) -> f32 {
+        match self.kind {
+            Special::Ground(_) => 0.3,
+            Special::Spear(_) => 1.43,
+            _ => 1.23,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Impact {
     pub pos: Vec2,
@@ -852,6 +872,7 @@ pub struct Impact {
     pub kind: Option<Special>,
 }
 
+#[derive(Clone)]
 pub struct Round {
     pub players: Vec<Player>,
     pub ticks: u32,
@@ -860,14 +881,16 @@ pub struct Round {
     pub stop: u32,
     pub broken: u32,
     pub camera: Camera,
-    pub books: Vec<Book>,
+    pub books: Vec<Arc<Book>>,
     /// Whoever would lose the match by this blow stays up, dazed, for the finishing move.
     last_chance: Vec<bool>,
     pattern: u32,
+    /// Of the ring, in millimetres.
+    radius: f32,
 }
 
 impl Round {
-    fn new(ids: &[Special], teams: &[usize]) -> Self {
+    pub(crate) fn new(ids: &[Special], teams: &[usize]) -> Self {
         let count = ids.len();
         let mut players: Vec<Player> = ids.iter().map(|id| Player::new(Vec2::ZERO, *id)).collect();
         for (i, p) in players.iter_mut().enumerate() {
@@ -884,9 +907,10 @@ impl Round {
             stop: 0,
             broken: 0,
             camera: Camera::default(),
-            books: vec![Book::default(); count],
+            books: vec![Arc::default(); count],
             last_chance: vec![false; count],
             pattern: 0,
+            radius: ring::RADIUS,
             players,
         };
         round.choose_foes();
@@ -1177,25 +1201,9 @@ impl Round {
             attacker.combo = 0;
             attacker.damage = 0;
         }
-        // The second stance trades some kick power for stronger punches.
-        let base = match (attack, attacker.style, kind) {
-            _ if own => s.damage,
-            (CAST, _, Special::Slam(_)) if stuns => 8,
-            _ if stuns => 0,
-            (CAST, _, Special::Bolt(_) | Special::Ground(_) | Special::Slam(_)) => s.damage.max(8),
-            (CAST, _, Special::Quake(_)) => s.damage.max(9),
-            (CAST, _, _) => s.damage,
-            (JAB | CROSS | HEAVY | LUNGE | SPIN, 2, _) => s.damage + 3,
-            (JAB | CROSS | HEAVY, 1, _) => s.damage + 2,
-            (KICK | SWEEP, 1, _) => s.damage - 2,
-            _ => s.damage,
-        };
-        let exposed = u8::from(target.style == 2 && attack != GRAB);
-        let damage = if own || matches!(attack, CAST | RUSH) {
-            base
-        } else {
-            (base + exposed).saturating_sub(attacker.combo.saturating_mul(2)).max(3)
-        };
+        let combo = attacker.combo;
+        let damage = self.damage(i, target.style, &s, own, kind, combo);
+        let attacker = &mut self.players[i];
         attacker.damage = attacker.damage.saturating_add(damage);
         attacker.combo = attacker.combo.saturating_add(1);
         attacker.combo_time = 84;
@@ -1305,6 +1313,30 @@ impl Round {
         true
     }
 
+    /// What a blow takes from one in that style, after so many others. `own`: one of the book, which says itself what it does.
+    fn damage(&self, i: usize, style: usize, s: &Strike, own: bool, kind: Special, combo: u8) -> u8 {
+        let (attacker, attack) = (&self.players[i], s.class);
+        let stuns = matches!(attack, CAST | RUSH) && self.books[i].fact(kind).is_some_and(book::Fact::stuns);
+        // The second stance trades some kick power for stronger punches.
+        let base = match (attack, attacker.style, kind) {
+            _ if own => s.damage,
+            (CAST, _, Special::Slam(_)) if stuns => 8,
+            _ if stuns => 0,
+            (CAST, _, Special::Bolt(_) | Special::Ground(_) | Special::Slam(_)) => s.damage.max(8),
+            (CAST, _, Special::Quake(_)) => s.damage.max(9),
+            (CAST, _, _) => s.damage,
+            (JAB | CROSS | HEAVY | LUNGE | SPIN, 2, _) => s.damage + 3,
+            (JAB | CROSS | HEAVY, 1, _) => s.damage + 2,
+            (KICK | SWEEP, 1, _) => s.damage - 2,
+            _ => s.damage,
+        };
+        if own || matches!(attack, CAST | RUSH) {
+            return base;
+        }
+        let exposed = u8::from(style == 2 && attack != GRAB);
+        (base + exposed).saturating_sub(combo.saturating_mul(2)).max(3)
+    }
+
     /// Sends a player away from another, or towards them.
     fn push(&mut self, j: usize, from: usize, speed: i32) {
         let away = self.players[j].pos - self.players[from].pos;
@@ -1316,7 +1348,7 @@ impl Round {
     fn pass(&mut self, i: usize) {
         let (p, j) = (self.players[i], self.players[i].foe);
         let dir = p.axis * p.side as f32;
-        self.players[i].pos = (self.players[j].pos + dir * 960.).clamp_length_max(ring::RADIUS);
+        self.players[i].pos = (self.players[j].pos + dir * 960.).clamp_length_max(self.radius);
         if self.players.len() == 2 {
             for p in &mut self.players {
                 p.side = -p.side;
@@ -1329,7 +1361,7 @@ impl Round {
         let dir = self.players[i].axis * self.players[i].side as f32;
         let from = self.players[i].pos;
         let mut back = 0.;
-        while back < 3200. && (from + dir * (4100. - back)).length() > ring::RADIUS {
+        while back < 3200. && (from + dir * (4100. - back)).length() > self.radius {
             back += 50.;
         }
         self.players[i].pos = from - dir * back;
@@ -1391,30 +1423,9 @@ impl Round {
                 p.pos = p.pos.clamp_length_max(ring::RADIUS);
             }
         }
-        let right = self.camera.right();
+        let right = (!duel).then(|| self.camera.right());
         for i in 0..self.players.len() {
-            let p = self.players[i];
-            let way = (self.players[p.foe].pos - p.pos).normalize_or(p.axis * p.side as f32);
-            let p = &mut self.players[i];
-            if !duel && !matches!(p.motion, Motion::Throw | Motion::Thrown) {
-                // The foe may walk round to the other side. Straight behind or before is on neither.
-                let side = if way.dot(right) > 0. { 1 } else { -1 };
-                if side != p.side && way.dot(right).abs() > 0.2 {
-                    p.side = side;
-                    p.axis = -p.axis;
-                    (p.speed, p.air_speed) = (-p.speed, -p.air_speed);
-                }
-            }
-            let axis = way * p.side as f32;
-            // Stay committed through contact. An opponent can move off
-            // the attack line during startup, and a rush cannot home in.
-            if let Motion::Strike(_) = p.motion {
-                if p.frame > p.strike.contact {
-                    p.axis = p.axis.lerp(axis, 0.32).normalize_or(axis);
-                }
-            } else if !matches!(p.motion, Motion::Throw | Motion::Thrown) || duel {
-                p.axis = axis;
-            }
+            self.face(i, right);
         }
         let lift = self.players.iter().map(Player::camera_lift).fold(0., f32::max);
         if duel {
@@ -1423,6 +1434,83 @@ impl Round {
         } else {
             let seen: Vec<Vec2> = self.players.iter().filter(|p| p.hp > 0 || p.frame < 90).map(|p| p.pos).collect();
             self.camera.crowd(&seen, lift);
+        }
+    }
+
+    /// Turns a player to the one they face. `right` is where that is on the screen, if they may walk round each other.
+    fn face(&mut self, i: usize, right: Option<Vec2>) {
+        let p = self.players[i];
+        let way = (self.players[p.foe].pos - p.pos).normalize_or(p.axis * p.side as f32);
+        let p = &mut self.players[i];
+        if let Some(right) = right.filter(|_| !matches!(p.motion, Motion::Throw | Motion::Thrown)) {
+            // The foe may walk round to the other side. Straight behind or before is on neither.
+            let side = if way.dot(right) > 0. { 1 } else { -1 };
+            if side != p.side && way.dot(right).abs() > 0.2 {
+                p.side = side;
+                p.axis = -p.axis;
+                (p.speed, p.air_speed) = (-p.speed, -p.air_speed);
+            }
+        }
+        let axis = way * p.side as f32;
+        // Stay committed through contact. An opponent can move off
+        // the attack line during startup, and a rush cannot home in.
+        if let Motion::Strike(_) = p.motion {
+            if p.frame > p.strike.contact {
+                p.axis = p.axis.lerp(axis, 0.32).normalize_or(axis);
+            }
+        } else if !matches!(p.motion, Motion::Throw | Motion::Thrown) || right.is_none() {
+            p.axis = axis;
+        }
+    }
+
+    /// What a string and the specials do on the way. Gives the attack that lands in this tick, if one still does.
+    fn go_on(&mut self, i: usize, mut attack: Option<usize>) -> Option<usize> {
+        let p = self.players[i];
+        let foe = &self.players[p.foe];
+        let open = foe.hurt() || foe.motion == Motion::Launch;
+        if std::mem::take(&mut self.players[i].linked) && open {
+            // The strikes of a string connect: they step after whom the last one pushed. Only a breaker gets out.
+            let gap = self.gap(i);
+            let foe = &mut self.players[p.foe];
+            foe.stun = foe.stun.max(foe.frame + p.strike.contact + 2);
+            let slide = foe.speed.abs() * 82 / 18;
+            let step = (gap + slide - p.strike.reach + 60) / p.strike.contact as i32 + 1;
+            let strike = &mut self.players[i].strike;
+            strike.advance = strike.advance.max(step.min(170));
+            // Bodies that touch keep them apart, however far the step.
+            strike.reach += 300;
+        }
+        if p.motion == Motion::Strike(RUSH) {
+            match p.special {
+                Special::Blink(_) if p.frame == 10 => self.pass(i),
+                Special::Heal(_) | Special::Hide(_) if attack.is_some() => {
+                    let heal = self.books[i].fact(p.special).map_or(0, |f| f.heal);
+                    let me = &mut self.players[i];
+                    me.hp = (me.hp + heal).min(100);
+                    me.trail = me.trail.max(me.hp);
+                    me.veil = if heal == 0 { WARD } else { 0 };
+                    attack = None;
+                }
+                Special::Parry(_) | Special::Clone(_) => attack = None,
+                _ => {}
+            }
+        }
+        attack
+    }
+
+    /// What they throw leaves the hand.
+    fn shoot(&mut self, i: usize) -> Cue {
+        let p = self.players[i];
+        let (kind, dir) = (p.special, p.axis * p.side as f32);
+        self.shots[i] = Some(Shot {
+            pos: p.pos + dir * 440.,
+            velocity: dir * if matches!(kind, Special::Spear(_)) { 158. } else { self.books[i].flight(kind) },
+            kind,
+        });
+        match kind {
+            Special::Ice(_) => Cue::Ice,
+            Special::Spear(_) => Cue::Spear,
+            _ => Cue::Bolt,
         }
     }
 
@@ -1438,11 +1526,16 @@ impl Round {
         self.broken = self.broken.saturating_sub(1);
     }
 
+    fn sound(&mut self) {
+        self.players.iter_mut().filter_map(|p| p.cue.take()).for_each(Cue::play);
+    }
+
     fn step(&mut self, pads: &[u16]) {
         self.effects();
         for ((p, &pad), book) in self.players.iter_mut().zip(pads).zip(&self.books) {
             p.input(pad, p.side, book);
         }
+        self.sound();
         if self.stop > 0 {
             self.stop -= 1;
             return;
@@ -1475,37 +1568,9 @@ impl Round {
         for ((p, gap), book) in self.players.iter_mut().zip(gaps).zip(&self.books) {
             attacks.push(p.advance(p.side, gap, book));
         }
-        for i in 0..self.players.len() {
-            let p = self.players[i];
-            let foe = &self.players[p.foe];
-            let open = foe.hurt() || foe.motion == Motion::Launch;
-            if std::mem::take(&mut self.players[i].linked) && open {
-                // The strikes of a string connect: they step after whom the last one pushed. Only a breaker gets out.
-                let gap = self.gap(i);
-                let foe = &mut self.players[p.foe];
-                foe.stun = foe.stun.max(foe.frame + p.strike.contact + 2);
-                let slide = foe.speed.abs() * 82 / 18;
-                let step = (gap + slide - p.strike.reach + 60) / p.strike.contact as i32 + 1;
-                let strike = &mut self.players[i].strike;
-                strike.advance = strike.advance.max(step.min(170));
-                // Bodies that touch keep them apart, however far the step.
-                strike.reach += 300;
-            }
-            if p.motion == Motion::Strike(RUSH) {
-                match p.special {
-                    Special::Blink(_) if p.frame == 10 => self.pass(i),
-                    Special::Heal(_) | Special::Hide(_) if attacks[i].is_some() => {
-                        let heal = self.books[i].fact(p.special).map_or(0, |f| f.heal);
-                        let me = &mut self.players[i];
-                        me.hp = (me.hp + heal).min(100);
-                        me.trail = me.trail.max(me.hp);
-                        me.veil = if heal == 0 { WARD } else { 0 };
-                        attacks[i] = None;
-                    }
-                    Special::Parry(_) | Special::Clone(_) => attacks[i] = None,
-                    _ => {}
-                }
-            }
+        self.sound();
+        for (i, attack) in attacks.iter_mut().enumerate() {
+            *attack = self.go_on(i, *attack);
         }
         for victim in self.players.iter_mut().filter(|p| p.motion == Motion::Thrown && p.frame == 49) {
             victim.hp = victim.hp.saturating_sub(victim.slam_damage);
@@ -1518,26 +1583,12 @@ impl Round {
         let before = self.players.clone();
         let mut struck: Vec<Option<(usize, Special)>> = vec![None; before.len()];
         for (i, attack) in attacks.iter_mut().enumerate() {
-            if *attack == Some(CAST)
-                && matches!(before[i].special, Special::Slam(_) | Special::Quake(_) | Special::Stun(_))
-            {
+            if *attack == Some(CAST) && before[i].special.reaches() {
                 Cue::Bolt.play();
                 struck[i] = Some((before[i].foe, before[i].special));
             } else if *attack == Some(CAST) {
-                let kind = before[i].special;
-                let dir = before[i].axis * before[i].side as f32;
-                self.shots[i] = Some(Shot {
-                    pos: before[i].pos + dir * 440.,
-                    velocity: dir * if matches!(kind, Special::Spear(_)) { 158. } else { self.books[i].flight(kind) },
-                    kind,
-                });
+                self.shoot(i).play();
                 *attack = None;
-                match kind {
-                    Special::Ice(_) => Cue::Ice,
-                    Special::Spear(_) => Cue::Spear,
-                    _ => Cue::Bolt,
-                }
-                .play();
             }
             if let Some(shot) = &mut self.shots[i] {
                 let from = shot.pos;
@@ -2224,7 +2275,7 @@ mod tests {
     fn special_commands_can_be_entered_from_either_side() {
         for (sides, pads) in [([1, 1], [LEFT, RIGHT, RIGHT | 1]), ([-1, -1], [RIGHT, LEFT, LEFT | 1])] {
             let mut r = duel(3200);
-            r.books = vec![book::tests::sample(); 2];
+            r.books = vec![book::tests::sample().into(), book::tests::sample().into()];
             let i = usize::from(sides[0] < 0);
             for pad in [pads[0], 0, pads[1], pads[2]] {
                 let mut both = [0, 0];
@@ -2239,7 +2290,7 @@ mod tests {
     fn strings_connect_across_styles_and_need_the_right_buttons() {
         let play = |buttons: &[u16], guard: u16| {
             let mut r = duel(900);
-            r.books = vec![book::tests::sample(); 2];
+            r.books = vec![book::tests::sample().into(), book::tests::sample().into()];
             for b in buttons {
                 r.step(&[*b, guard]);
                 r.step(&[0, guard]);

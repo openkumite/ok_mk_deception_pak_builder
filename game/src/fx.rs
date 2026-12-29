@@ -1,9 +1,10 @@
 //! Particles as the disc defines them: rain and snow about the camera, sparks, fire, ice and blood where the scripts put
 //! them. For the eye only: nothing of the match depends on them, so every computer of an online match has its own.
-use crate::spar::{Motion, Spar};
-use anyhow::{Result, ensure};
+use crate::spar::{Motion, Round};
+use anyhow::Result;
 use glam::{Mat4, Quat, Vec3};
-use kumite_sdk::scene::{self, Filter, Surface, Vertex};
+use image::RgbaImage;
+use kumite_sdk::scene::{self, Vertex};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::f32::consts::TAU;
@@ -182,6 +183,11 @@ struct Source {
     ends: f32,
 }
 
+/// Reads a file of the pak.
+pub type Read<'a> = &'a dyn Fn(&str) -> Result<Vec<u8>>;
+/// Takes a picture, and whether its light is added to what is behind it. Gives the number it has from then on.
+pub type Paint<'a> = &'a mut dyn FnMut(&RgbaImage, bool) -> Result<u32>;
+
 #[derive(Default)]
 pub struct Fx {
     kinds: Vec<(Effect, usize)>,
@@ -203,7 +209,7 @@ pub struct Fx {
 }
 
 /// Quads a texture has room for: the rain needs 800, the blood of a body cut in two more.
-const ROOM: usize = 3000;
+pub const ROOM: usize = 3000;
 /// An effect the script stops itself goes on for so long.
 // shortcut: the calls that stop one are not read, read them if one is seen to end too late
 const LASTS: f32 = 100.;
@@ -222,8 +228,8 @@ const SPRAY: f32 = 0.05;
 const SPRAYS: f32 = 25.;
 
 impl Fx {
-    /// Readies the effects of these owners, on meshes and materials after those of the view.
-    pub fn load(files: &Files, owners: &[(usize, &str)], meshes: &mut Vec<u32>, materials: &mut u32) -> Result<Self> {
+    /// Readies the effects of these owners.
+    pub fn load(files: &Files, owners: &[(usize, &str)], read: Read, paint: Paint) -> Result<Self> {
         let mut fx = Self { seed: 0x9e37_79b9, ..Self::default() };
         for &(owner, id) in owners {
             for (name, e) in files.effects.get(id).into_iter().flatten() {
@@ -247,7 +253,7 @@ impl Fx {
                 if e.file.ends_with("/meatchunk") {
                     e.size = e.size.map(|s| s * 1.2);
                 }
-                fx.define(owner, name, e, meshes, materials)?;
+                fx.define(owner, name, e, read, paint)?;
             }
             // Four pictures of one bolt, from the sky to the floor.
             for i in (0..4).filter(|_| id == "raiden") {
@@ -273,8 +279,8 @@ impl Fx {
                     time: 148.,
                     ..bolt.clone()
                 };
-                fx.define(owner, &format!("bolt{i}"), bolt, meshes, materials)?;
-                fx.define(owner, &format!("call{i}"), call, meshes, materials)?;
+                fx.define(owner, &format!("bolt{i}"), bolt, read, paint)?;
+                fx.define(owner, &format!("call{i}"), call, read, paint)?;
             }
             // shortcut: the program makes these two, not the scripts. They are made after a recording of the game from
             // the like of them; change here if their numbers are ever known
@@ -287,7 +293,7 @@ impl Fx {
                     spread: Vec3::splat(0.03),
                     ..like.clone()
                 };
-                fx.define(owner, "bo_fart", e, meshes, materials)?;
+                fx.define(owner, "bo_fart", e, read, paint)?;
             }
             if let Some(like) = own.and_then(|e| e.get("ele_bolt")) {
                 let e = Effect {
@@ -298,11 +304,11 @@ impl Fx {
                     speed: Vec3::Z * 0.13,
                     ..like.clone()
                 };
-                fx.define(owner, "beam", e, meshes, materials)?;
+                fx.define(owner, "beam", e, read, paint)?;
             }
             let rope =
                 Effect { file: format!("{id}/rope"), life: 1., most: 400., size: [0.08; 2], ..Effect::default() };
-            fx.define(owner, "rope", rope, meshes, materials)?;
+            fx.define(owner, "rope", rope, read, paint)?;
         }
         // The island has rain for its dark hours, but only its sunny ones are shown.
         let dry = owners.iter().any(|o| o.1 == "yinyang");
@@ -312,32 +318,15 @@ impl Fx {
         Ok(fx)
     }
 
-    fn define(
-        &mut self,
-        owner: usize,
-        name: &str,
-        e: Effect,
-        meshes: &mut Vec<u32>,
-        materials: &mut u32,
-    ) -> Result<()> {
+    fn define(&mut self, owner: usize, name: &str, e: Effect, read: Read, paint: Paint) -> Result<()> {
         let sheet = if let Some(i) = self.sheets.iter().position(|s| s.file == e.file && s.add == e.add) {
             i
         } else {
             // A definition may name a texture its archive lacks.
-            let Ok(bytes) = crate::read(&format!("{}.png", e.file)) else { return Ok(()) };
+            let Ok(bytes) = read(&format!("{}.png", e.file)) else { return Ok(()) };
             let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)?.into_rgba8();
-            let material = *materials;
-            ensure!(
-                scene::material(material, [image.width(), image.height()], Filter::Smooth, &image),
-                "Texture rejected"
-            );
-            *materials += 1;
-            let mesh = meshes.len() as u32;
+            let mesh = paint(&image, e.add)?;
             let points = vec![Vertex { material: [1.; 4], ..Vertex::default() }; ROOM * 4];
-            let indices: Vec<u32> = (0..ROOM as u32).flat_map(|i| [0, 1, 2, 0, 2, 3].map(|n| i * 4 + n)).collect();
-            let surface = if e.add { Surface::Additive } else { Surface::Translucent };
-            ensure!(scene::mesh(mesh, material, surface, true, &points, &indices), "Mesh rejected");
-            meshes.push(mesh);
             self.sheets.push(Sheet { mesh, file: e.file.clone(), add: e.add, points, shown: 0 });
             self.sheets.len() - 1
         };
@@ -461,10 +450,10 @@ impl Fx {
     }
 
     /// What happened in the match since the last tick.
-    fn follow(&mut self, game: &Spar, cues: &[&[Cue]], joints: &dyn Fn(usize, u32) -> Mat4) {
-        let players = &game.round.players;
-        let won = game.round.winner().and_then(|i| {
-            let (p, book) = (&players[i], game.round.books.get(i)?);
+    fn follow(&mut self, round: &Round, cues: &[&[Cue]], joints: &dyn Fn(usize, u32) -> Mat4) {
+        let players = &round.players;
+        let won = round.winner().and_then(|i| {
+            let (p, book) = (&players[i], round.books.get(i)?);
             Some((i, book.since(p)? + 1, book))
         });
         if self.won != won.is_some() {
@@ -557,25 +546,36 @@ impl Fx {
         } else if !players.iter().any(|p| p.won) {
             self.seen = 0;
         }
-        for (i, impact) in game.round.impacts.iter().enumerate() {
+        for (i, impact) in round.impacts.iter().enumerate() {
             if let Some(h) = impact.filter(|h| h.age == 0 && !h.blocked && h.kind.is_none()) {
                 self.start(i, "bdexfs", At::Place(crate::ring::world(h.pos, h.y)), 1.);
             }
         }
-        for (i, shot) in game.round.shots.iter().enumerate() {
+        for (i, shot) in round.shots.iter().enumerate() {
             let Some(shot) = shot else { continue };
             let trail =
                 |(owner, name): &&(usize, String)| *owner == i && name.contains("trail") && name.contains("pro");
             if let Some((_, name)) = self.names.keys().filter(trail).min_by_key(|n| n.1.clone()) {
                 let name = name.clone();
                 self.start(i, &name, At::Place(crate::ring::world(shot.pos, 1.23)), 1.);
+                // (the disc's time is for one that flies along: these stay where they are)
+                if let Some(source) = self.sources.last_mut() {
+                    source.ends = 1.;
+                }
             }
         }
     }
 
-    /// One tick on. `joints` finds a joint of a fighter in the world.
-    pub fn step(&mut self, game: &Spar, cues: &[&[Cue]], joints: &dyn Fn(usize, u32) -> Mat4, eye: Vec3, ahead: Vec3) {
-        if game.round.ticks == 0 {
+    /// One tick on. `joints` finds a joint of a fighter in the world. Without a round only the weather goes on.
+    pub fn step(
+        &mut self,
+        round: Option<&Round>,
+        cues: &[&[Cue]],
+        joints: &dyn Fn(usize, u32) -> Mat4,
+        eye: Vec3,
+        ahead: Vec3,
+    ) {
+        if round.is_none_or(|r| r.ticks == 0) {
             self.specks.retain(|s| self.kinds[s.kind].0.around);
             self.sources.retain(|s| s.ends == f32::INFINITY);
         }
@@ -584,7 +584,9 @@ impl Fx {
             // Measured in a recording of the game: every 3.3 to 4.6 seconds.
             self.storm = 172 + (self.random() * 80.) as i32;
         }
-        self.follow(game, cues, joints);
+        if let Some(round) = round {
+            self.follow(round, cues, joints);
+        }
         let place = |who, joint| joints(who, joint).w_axis.truncate();
         let mut sources = std::mem::take(&mut self.sources);
         for s in &mut sources {
@@ -602,7 +604,8 @@ impl Fx {
                     (at, turn)
                 }
                 At::Joint(who, joint) => {
-                    let front = place(game.round.players[who].foe, 0) - place(who, 0);
+                    let foe = round.map_or(who, |r| r.players[who].foe);
+                    let front = place(foe, 0) - place(who, 0);
                     (place(who, joint), Quat::from_rotation_y(front.x.atan2(front.z)))
                 }
                 // The splashes are all over the floor the camera sees.
@@ -689,6 +692,25 @@ impl Fx {
 
     /// Turns all of them to the camera, and says which meshes have some.
     pub fn draw(&mut self, eye: Vec3, target: Vec3, meshes: &mut Vec<u32>) {
+        let shown: Vec<_> = self.sheets.iter().map(|s| s.shown).collect();
+        self.lay(eye, target);
+        for (sheet, shown) in self.sheets.iter().zip(shown) {
+            if sheet.shown > 0 || shown > 0 {
+                scene::mesh_move(sheet.mesh, &sheet.points);
+            }
+            if sheet.shown == 0 {
+                meshes.retain(|m| *m != sheet.mesh);
+            }
+        }
+    }
+
+    /// The pictures with something to show: their numbers, and four corners of each.
+    pub fn sheets(&self) -> impl Iterator<Item = (u32, bool, &[Vertex])> {
+        self.sheets.iter().filter(|s| s.shown > 0).map(|s| (s.mesh, s.add, &s.points[..s.shown * 4]))
+    }
+
+    /// Turns all of them to the camera.
+    pub fn lay(&mut self, eye: Vec3, target: Vec3) {
         let ahead = (target - eye).normalize_or(Vec3::NEG_Z);
         let right = ahead.cross(Vec3::Y).normalize_or(Vec3::X);
         let up = right.cross(ahead);
@@ -751,12 +773,6 @@ impl Fx {
             // A quad that is a point is not seen.
             for p in &mut sheet.points[used * 4..sheet.shown.max(used) * 4] {
                 p.pos = [0.; 3];
-            }
-            if used > 0 || sheet.shown > 0 {
-                scene::mesh_move(sheet.mesh, &sheet.points);
-            }
-            if used == 0 {
-                meshes.retain(|m| *m != sheet.mesh);
             }
             sheet.shown = used;
         }
@@ -837,5 +853,29 @@ mod tests {
         assert_eq!(fx.ground(Vec3::ZERO), 0.2);
         assert_eq!(fx.ground(Vec3::new(3., 0., 0.)), 0.);
         assert_eq!(fx.ground(Vec3::new(90., 0., 0.)), 0.);
+    }
+
+    #[test]
+    fn a_trail_ends_with_the_shot() {
+        let mut fx = Fx::default();
+        let trail =
+            Effect { file: "spark".to_owned(), rate: 1., life: 30., most: 30., time: 300000., ..Effect::default() };
+        let mut png = std::io::Cursor::new(vec![]);
+        image::RgbaImage::new(1, 1).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        fx.define(0, "raiden_proj_trail", trail, &|_| Ok(png.get_ref().clone()), &mut |_, _| Ok(0)).unwrap();
+        let mut round = Round::new(&[crate::spar::Special::Bolt(0); 2], &[0, 1]);
+        round.ticks = 1;
+        let step =
+            |fx: &mut Fx, round: &Round| fx.step(Some(round), &[&[], &[]], &|_, _| Mat4::IDENTITY, Vec3::ZERO, Vec3::Z);
+        round.shots[0] = Some(crate::spar::Shot {
+            pos: glam::Vec2::ZERO,
+            velocity: glam::Vec2::X,
+            kind: crate::spar::Special::Bolt(0),
+        });
+        (0..9).for_each(|_| step(&mut fx, &round));
+        assert!(!fx.specks.is_empty());
+        round.shots[0] = None;
+        (0..31).for_each(|_| step(&mut fx, &round));
+        assert!(fx.specks.is_empty() && fx.sources.is_empty());
     }
 }

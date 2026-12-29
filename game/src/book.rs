@@ -1,7 +1,7 @@
 //! What a fighter can do, read from the disc by the builder (`fights.json`): strikes, button strings and specials.
 use crate::fx::Cue;
 use crate::spar::{self, Fall, Height, Motion, Player, STRIKES, Special, Strike, Style};
-use glam::{Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use kumite_sdk::button::*;
 use serde::Deserialize;
 
@@ -95,6 +95,22 @@ impl Victory {
         let (from, until, tick) = (at("spear")?, at("unspear")?, tick as f32);
         let hits = self.shots.iter().map(|s| s.at).find(|t| *t > from)?;
         (from..until).contains(&tick).then(|| ((tick - from) / (hits - from)).min(1.))
+    }
+
+    /// The eye and what it looks at, each shot from where the last has brought the camera. `place` is where they
+    /// stood, `hips` where the clip has taken them.
+    pub fn camera(&self, tick: u32, place: Mat4, hips: Vec3, (mut eye, mut center): (Vec3, Vec3)) -> (Vec3, Vec3) {
+        for shot in &self.shots {
+            let Some((at, point, share)) = shot.view(tick as f32) else { continue };
+            let along = if shot.walks { (hips - place.w_axis.truncate()).with_y(0.) } else { Vec3::ZERO };
+            eye = eye.lerp(place.transform_point3(at) + along, share);
+            center = center.lerp(place.transform_point3(point) + along, share);
+        }
+        let ahead = (center - eye).normalize_or(Vec3::NEG_Z);
+        let jolt = self.jolt(tick);
+        eye += ahead * jolt.x + ahead.cross(Vec3::Y) * jolt.y * 0.3;
+        center += ahead.cross(Vec3::Y) * jolt.y;
+        (eye, center)
     }
 
     /// How a kick or a blow moves the camera: along its look, and to the right.

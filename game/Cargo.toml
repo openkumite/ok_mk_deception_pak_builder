@@ -10,6 +10,11 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 doctest = false
 
+[features]
+default = ["game"]
+# the exports of a pak's own logic: off where this is a part of another game
+game = []
+
 [dependencies]
 filmcraft-mpeg2v = { version = "=0.9.0", default-features = false }
 anyhow.workspace = true
@@ -17,6 +22,7 @@ glam = { version = "=0.34.3", features = ["libm", "scalar-math", "serde"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 kumite_assets = { git = "https://github.com/openkumite/openkumite", branch = "main" }
 kumite_sdk = { git = "https://github.com/openkumite/openkumite", branch = "main" }
+ok_pak_common = { git = "https://github.com/openkumite/ok_pak_common", branch = "main" }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 
