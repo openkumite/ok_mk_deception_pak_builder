@@ -23,6 +23,10 @@ pub enum Cue {
     Round(u8),
     Name(usize),
     Winner(usize),
+    /// Him, or her.
+    Finish(bool),
+    Flawless,
+    Fatality,
 }
 
 fn call(id: impl std::fmt::Display, volume: f32, voice: Option<u8>) {
@@ -32,17 +36,28 @@ fn call(id: impl std::fmt::Display, volume: f32, voice: Option<u8>) {
     }
 }
 
+/// One of the disc's six thunderclaps.
+pub fn thunder(any: u32) {
+    call(312 + any % 6, 0.5, None);
+}
+
+/// The throw of the spear is recorded four times as quiet as the others.
+fn level(id: &str) -> f32 {
+    if id == "711" { 2.8 } else { 0.8 }
+}
+
 impl Cue {
     pub fn play(self) {
         // US announcer names are in roster order, with separate Noob,
-        // Smoke and team entries. Wins occupy the following table.
+        // Smoke and team entries. Wins occupy the following table, with the
+        // team in two orders and two takes: a recording of the game has 133.
         const NAMES: [usize; 24] =
             [78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 96, 97, 98, 99, 104, 101, 102];
         match self {
             Self::Name(i) | Self::Winner(i) => {
                 if let Some(&n) = NAMES.get(i) {
                     call(
-                        if matches!(self, Self::Winner(_)) { if n == 104 { 132 } else { n + 27 } } else { n },
+                        if matches!(self, Self::Winner(_)) { if n == 104 { 133 } else { n + 27 } } else { n },
                         0.87,
                         Some(1),
                     )
@@ -50,6 +65,9 @@ impl Cue {
             }
             Self::Round(n) if (1..=6).contains(&n) => call(71 + usize::from(n), 0.85, Some(1)),
             Self::Round(_) => {}
+            Self::Finish(her) => call(22 + usize::from(her), 0.9, Some(1)),
+            Self::Flawless => call(24, 0.9, Some(1)),
+            Self::Fatality => call(25, 0.95, Some(1)),
             Self::Fight => call(2, 0.9, Some(1)),
             Self::Move => call(6759, 0.52, Some(2)),
             Self::Choose => call(6755, 0.6, Some(2)),
@@ -59,9 +77,9 @@ impl Cue {
             Self::Slam => call(3308, 0.75, None),
             Self::Ice => call(784, 0.65, None),
             Self::Freeze => call(786, 0.74, None),
-            Self::Spear => call(698, 0.66, None),
+            Self::Spear => call(711, level("711"), None),
             Self::SpearHit => {
-                call(699, 0.65, None);
+                call(712, 0.8, None);
                 call(713, 0.8, Some(3));
             }
             Self::Bolt => call(3350, 0.57, None),
@@ -72,6 +90,8 @@ impl Cue {
 pub fn winner(id: &str) {
     if let Some(n) = FIGHTERS.iter().position(|f| f.id == id.trim_end_matches("_alt")) {
         Cue::Winner(n).play();
+    } else if id == "dragonking" {
+        call(134, 0.87, Some(1));
     }
 }
 
@@ -123,8 +143,8 @@ impl Music {
             self.paused = paused;
         }
         let key = movie.or_else(|| match page {
-            Page::Title => Some("shell_music"),
-            Page::Roster(_) | Page::Arena => Some("select"),
+            Page::Title | Page::Online => Some("shell_music"),
+            Page::Roster | Page::Arena => Some("select"),
             Page::Battle => stage.and_then(arena),
             Page::Ending(_) | Page::Gallery => None,
         });
@@ -166,7 +186,7 @@ fn voice_bank(fighter: &str) -> Option<&'static str> {
     })
 }
 
-pub fn movement(round: &Round, fighters: [&str; 2], arena: &str) {
+pub fn movement(round: &Round, fighters: &[&str], arena: &str) {
     for (i, p) in round.players.iter().enumerate() {
         if matches!(p.motion, Motion::Forward | Motion::Back | Motion::Circle(_) | Motion::Dash(_))
             && p.frame % 16 == 3
@@ -198,5 +218,24 @@ pub fn movement(round: &Round, fighters: [&str; 2], arena: &str) {
             continue;
         };
         call(format_args!("{bank}/{slot}"), 0.48, Some(4 + i as u8));
+    }
+}
+
+/// The sounds of a victory, when the round's own time stands still.
+pub fn victory(round: &Round, fighters: &[&str]) {
+    for (i, (p, book)) in
+        round.players.iter().zip(&round.books).enumerate().filter(|(_, (p, _))| p.motion == Motion::Win)
+    {
+        for c in book.victory.cues.iter().filter(|c| c.at as u32 == p.frame) {
+            match c.what.as_str() {
+                "sound" => call(&c.name, level(&c.name), None),
+                "voice" => {
+                    if let Some(bank) = voice_bank(fighters[i]) {
+                        call(format_args!("{bank}/{}", c.name), 0.7, Some(4 + i as u8));
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }

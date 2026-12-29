@@ -1,5 +1,8 @@
 //! The player's PS2 disc and the game's WebAssembly logic become a standalone OpenKumite pak.
 
+mod effects;
+mod fights;
+mod grips;
 mod media;
 use anyhow::{Result, ensure};
 use ok_mk_deception_converter::pack;
@@ -12,7 +15,8 @@ pub const GAME: Game = Game {
     id: pack::KIND,
     name: TITLE,
     version: env!("CARGO_PKG_VERSION"),
-    data: pack::FORMAT as u32,
+    // The converter's format, and what this builder adds to it: 1 the announcer's calls and fights.json.
+    data: pack::FORMAT as u32 * 100 + 4,
     stage: Some("BETA"),
     inputs: &[Input {
         id: pack::KIND,
@@ -57,6 +61,9 @@ impl PakBuilder for Deception {
         // Work folders list files in name order, independent of the conversion threads' completion order.
         pak.take(&files)?;
         media::convert(disc.data()?, job, &pak)?;
+        fights::convert(disc.data()?, &pak)?;
+        effects::convert(disc.data()?, &pak)?;
+        grips::convert(disc.data()?, &pak)?;
         pak.finish()
     }
 }

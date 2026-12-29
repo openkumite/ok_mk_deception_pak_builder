@@ -134,8 +134,9 @@ pub(super) fn convert(iso: &mut Iso, lba: u32, len: u32, out: &dyn Vfs) -> Resul
             let name = std::str::from_utf8(names.next().context("missing MS2 bank name")?)?;
             banks.insert(name, (offset, size));
         } else if tag == 0x2000_0000 + i as u32
-            && matches!(i, 2 | 72..=133 | 698 | 699 | 713 | 784 | 786 | 3280..=3291 | 3308 | 3310 | 3320
-            | 3350 | 3355 | 3396..=3399 | 3404..=3407 | 3412..=3415 | 3420..=3423 | 6755 | 6759)
+            && matches!(i, 2 | 22..=25 | 72..=134 | 312..=317 | 393 | 394 | 401 | 413 | 417 | 492 | 511 | 531 | 671
+            | 696 | 703 | 704 | 707 | 711..=713 | 719 | 753 | 784 | 786 | 3280..=3291 | 3308 | 3310 | 3320
+            | 3350 | 3355 | 3396..=3399 | 3404..=3407 | 3412..=3415 | 3420..=3423 | 3474..=3476 | 3488..=3498 | 6755 | 6759)
         {
             let clip = read(iso, src, offset, size)?;
             out.write(&format!("sfx/{i}.wav"), &resident(&clip).with_context(|| format!("MS2 sample {i}"))?)?;
@@ -150,7 +151,7 @@ pub(super) fn convert(iso: &mut Iso, lba: u32, len: u32, out: &dyn Vfs) -> Resul
         }
         let bank = read(iso, src, offset, size)?;
         let samples = word(&bank, 16)? as usize;
-        for slot in [0, 1, 3, 6, 12, 15, 19, 34] {
+        for slot in [0, 1, 3, 5, 6, 7, 12, 15, 19, 33, 34] {
             if slot >= (word(&bank, 8)? & 65535) as usize {
                 continue;
             }

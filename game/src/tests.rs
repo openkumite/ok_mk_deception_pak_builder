@@ -56,7 +56,9 @@ fn browse_the_pak() -> Result<()> {
     let key = |button| Input { keys: vec![(0, button)], ..Input::default() };
     assert!(matches!(g.menu.page, Page::Title));
     g.draw([1280., 720.]);
+    // The first key ends the opening movie.
     g.tick(&key(Key::Up));
+    g.menu.choice = GALLERY;
     g.tick(&key(Key::Start));
     assert!(matches!(g.menu.page, Page::Gallery));
     // Headless runs may tick many times without drawing. Entering the inspector must still select clips.
@@ -74,7 +76,7 @@ fn browse_the_pak() -> Result<()> {
     for i in 0..72 {
         let game = g.spar.as_mut().unwrap();
         game.arena = i % 24;
-        game.opponent = i;
+        game.cast[1] = i;
         g.reload = true;
         g.draw([960., 640.]);
         if let Preview::Error(e) = &g.preview {
@@ -87,35 +89,93 @@ fn browse_the_pak() -> Result<()> {
             assert_eq!(game.round.players[1].style_count, n, "{name}");
             game.round.players[1].style = n - 1;
             game.round.players[1].motion = spar::Motion::Strike(0);
-            game.round.players[1].frame = game.round.styles[1][n - 1][0].contact;
+            game.round.players[1].frame = game.round.books[1].base[n - 1][0].contact;
             g.draw([1280., 720.]);
         }
     }
     g.tick(&key(Key::Back));
     g.tick(&key(Key::Back));
     assert!(matches!(g.menu.page, Page::Title));
-    g.menu.choice = 2;
+    g.menu.choice = VERSUS;
     g.tick(&key(Key::Start));
-    assert!(matches!(g.menu.page, Page::Roster(0)));
+    assert!(matches!(g.menu.page, Page::Roster));
     for i in 0..24 {
-        g.menu.fighters = [i, (23 - i)];
         for alt in [true, false] {
-            g.menu.alt = [alt, alt];
+            for (seat, fighter) in g.menu.seats.iter_mut().zip([i, 23 - i]) {
+                (seat.fighter, seat.alt) = (fighter, alt);
+            }
             g.draw([1280., 720.]);
         }
     }
-    g.menu.fighters = [18, 22];
+    let second = |button| Input { keys: vec![(1, button)], ..Input::default() };
+    (g.menu.seats[0].fighter, g.menu.seats[1].fighter) = (18, 22);
     g.tick(&key(Key::Button(1)));
     g.tick(&key(Key::Start));
+    // Each player chooses their own.
     g.tick(&key(Key::Start));
+    assert!(matches!(g.menu.page, Page::Roster));
+    g.tick(&second(Key::Start));
     assert!(matches!(g.menu.page, Page::Arena));
     g.draw([1280., 720.]);
     g.tick(&key(Key::Right));
     g.tick(&key(Key::Start));
-    assert_eq!(g.archive().name, "scorpion_alt");
+    let cast =
+        |g: &Gallery| -> Vec<String> { g.cast(g.spar.as_ref().unwrap()).iter().map(|a| a.name.clone()).collect() };
+    assert_eq!(cast(&g), ["scorpion_alt", "subzero"]);
     assert_eq!(g.arenas()[g.spar.as_ref().unwrap().arena].name, "skytemple");
     for _ in 0..spar::INTRO {
         g.tick(&Input::default());
+    }
+    // It rains there. Scorpion's finishing move takes the head with it, and the next fight starts whole.
+    g.draw([1280., 720.]);
+    let count = |g: &Gallery, owner, name| match &g.preview {
+        Preview::Model(view) => view.count(owner, name),
+        _ => panic!("expected a fight"),
+    };
+    assert_eq!(count(&g, fx::STAGE, "rain"), (800, 0));
+    // Lightning comes every few seconds, and goes.
+    let Preview::Model(view) = &mut g.preview else { panic!("expected a fight") };
+    let (mut flashes, mut before) = (0, false);
+    for _ in 0..1200 {
+        view.steps = 1;
+        view.show(16. / 9., g.spar.as_ref());
+        flashes += u32::from(view.flashing() && !before);
+        before = view.flashing();
+    }
+    assert!((4..=7).contains(&flashes), "{flashes}");
+    let game = g.spar.as_mut().unwrap();
+    assert!(game.fatal.iter().all(Option::is_some));
+    let whole = game.round.players.clone();
+    for (p, motion) in game.round.players.iter_mut().zip([spar::Motion::Fatal, spar::Motion::Doomed]) {
+        (p.motion, p.frame) = (motion, 0);
+    }
+    game.round.players[0].won = true;
+    game.round.players[0].frame = game.fatal[0].unwrap().ticks;
+    game.finish = 40;
+    game.round.players[1].hp = 0;
+    g.tick(&Input::default());
+    g.draw([1280., 720.]);
+    assert_eq!(count(&g, 0, "bdexsw").1, 1);
+    let game = g.spar.as_mut().unwrap();
+    (game.round.players, game.finish, game.end) = (whole, 0, 0);
+    g.draw([1280., 720.]);
+    assert_eq!(count(&g, 0, "bdexsw").1, 0);
+    // Whichever of Noob and Smoke wins, the other joins him.
+    for costume in ["noobsmoke", "noobsmoke_alt"] {
+        let named = |name: &str| g.sections[0].archives.iter().find(|a| a.name == name).unwrap();
+        let arena = g.arenas().iter().find(|a| a.name == "skytemple").unwrap();
+        let mut view = crate::model::View::sparring(arena, &[named(costume), named("subzero")])?;
+        let game = g.spar.as_mut().unwrap();
+        let before = game.round.players.clone();
+        for style in [0, 1] {
+            for (motion, both) in [(before[0].motion, false), (spar::Motion::Win, true)] {
+                let p = &mut game.round.players[0];
+                (p.style, p.motion, p.frame, p.won) = (style, motion, 60, both);
+                view.show(16. / 9., Some(game));
+                assert_eq!(view.both(), both);
+            }
+        }
+        game.round.players = before;
     }
     let player_two = Input { pads: [0, button::LEFT, 0, 0], ..Input::default() };
     g.tick(&player_two);
@@ -135,7 +195,7 @@ fn browse_the_pak() -> Result<()> {
     g.draw([960., 720.]);
     let round = &g.spar.as_ref().unwrap().round;
     assert!(round.players[0].pos.y.abs() > 1800.);
-    assert!(round.styles[0][2][0].reach > round.styles[0][0][0].reach);
+    assert!(round.books[0].base[2][0].reach > round.books[0].base[0][0].reach);
     g.tick(&key(Key::Back));
     assert!(g.spar.is_none());
 
@@ -152,14 +212,35 @@ fn browse_the_pak() -> Result<()> {
     for (id, _, _) in STAGES {
         assert!(g.arenas().iter().any(|a| a.name == id));
     }
-    g.menu.choice = 1;
-    g.menu.bout = 0;
+    // Four at once: a second player joins, the first chooses for the computer's two.
+    g.leave(Page::Title);
+    g.menu.choice = TEAMS;
+    g.tick(&key(Key::Start));
+    g.tick(&second(Key::Right));
+    g.tick(&second(Key::Start));
+    for n in 0..3 {
+        assert!(matches!(g.menu.page, Page::Roster), "{n}");
+        g.draw([1280., 720.]);
+        g.tick(&key(Key::Start));
+    }
+    g.tick(&key(Key::Start));
+    let game = g.spar.as_ref().unwrap();
+    assert_eq!((game.mode, &game.humans[..]), (Mode::Teams, &[true, true, false, false][..]));
+    for _ in 0..spar::INTRO + 300 {
+        g.tick(&Input::default());
+    }
+    g.draw([1280., 720.]);
+    assert!(g.spar.as_ref().unwrap().round.players.iter().any(|p| p.hp < 100));
+
+    g.leave(Page::Title);
+    g.menu.choice = ARCADE;
+    g.menu.seat(1, 1);
     g.start();
     for (index, (opponent, _)) in LADDER.iter().enumerate() {
         assert_eq!(g.menu.bout, index);
         let game = g.spar.as_mut().unwrap();
-        assert_eq!(g.sections[0].archives[game.opponent].name, *opponent);
-        game.wins = [2, 0];
+        assert_eq!(g.sections[0].archives[game.cast[1]].name, *opponent);
+        game.wins = vec![2, 0];
         game.round.players[1].hp = 0;
         game.end = 60;
         g.draw([960., 640.]);
@@ -229,6 +310,19 @@ fn disc_cues_follow_screen_transitions() -> Result<()> {
     for _ in 0..spar::INTRO {
         g.tick(&Input::default())
     }
+    let begun = calls.borrow().len();
+    // Two rounds are won, and the victory is heard although the round stands still.
+    for _ in 0..900 {
+        let game = g.spar.as_mut().unwrap();
+        if game.intro == 0 && game.end == 0 {
+            game.round.players[1].hp = 0;
+        }
+        g.tick(&Input::default());
+    }
+    let won = calls.borrow_mut().split_off(begun);
+    let spear = ["scorp/3", "scorp/3", "711", "scorp/0", "719"].map(|n| format!("assets/sfx/{n}.wav"));
+    let won = won.into_iter().filter(|n| spear.contains(n)).collect::<Vec<_>>();
+    assert_eq!(won, spear);
     let heard = calls.borrow();
     let tunes = heard.iter().filter(|s| !s.starts_with("assets/sfx/")).map(String::as_str).collect::<Vec<_>>();
     assert_eq!(
@@ -242,5 +336,83 @@ fn disc_cues_follow_screen_transitions() -> Result<()> {
         ]
     );
     assert!(heard.ends_with(&["assets/sfx/72.wav".to_owned(), "assets/sfx/2.wav".to_owned()]));
+    Ok(())
+}
+
+/// Dials the disc's whole move list, every fighter's, against one who stands still.
+#[test]
+fn the_whole_move_list_works() -> Result<()> {
+    let Some(path) = std::env::var_os("OK_MKD_PAK") else { return Ok(()) };
+    let mut pak = kumite_pak::Pak::open(BufReader::new(File::open(path)?))?;
+    sdk::set_handler(move |call| match call {
+        Call::FileSize(path) => postcard::to_allocvec(&pak.size(path)?).ok(),
+        Call::FileRead { path, from, len } => pak.read_part(path, from, len).ok(),
+        Call::Exit(error) | Call::Log(error) => panic!("{error}"),
+        _ => Some(Vec::new()),
+    });
+    let mut g = Gallery::new();
+    // Ends the opening movie.
+    g.tick(&Input { keys: vec![(0, Key::Up)], ..Input::default() });
+    let (mut strings, mut whole, mut missed) = (0, 0, vec![]);
+    for (n, f) in FIGHTERS.iter().enumerate() {
+        g.leave(Page::Title);
+        g.menu.choice = PRACTICE;
+        g.menu.seat(2, 1);
+        (g.menu.seats[0].fighter, g.menu.seats[1].fighter) = (n, 22);
+        g.start();
+        let game = g.spar.as_mut().unwrap();
+        let (fresh, list) = (game.round.players.clone(), game.round.books[0].list.clone());
+        assert!(list.len() > 30, "{} has {} moves", f.id, list.len());
+        for (style, name, keys) in &list {
+            let round = &mut g.spar.as_mut().unwrap().round;
+            round.players.clone_from(&fresh);
+            round.shots.fill(None);
+            round.camera = Default::default();
+            round.players[0].style = *style % 3 % round.players[0].style_count;
+            let special = *style == 3;
+            let far = if special { 1300. } else { 940. };
+            (round.players[0].pos.x, round.players[1].pos.x) = (-far * 0.5, far * 0.5);
+            let (mut hits, mut hp, mut used) = (0, 100, false);
+            let mut play = |g: &mut Gallery, pad: u16, ticks: usize| {
+                for _ in 0..ticks {
+                    g.tick(&Input { pads: [pad, 0, 0, 0], ..Input::default() });
+                    let players = &g.spar.as_ref().unwrap().round.players;
+                    hits += usize::from(players[1].hp < hp);
+                    hp = players[1].hp;
+                    used |= players[0].cooldown > 0 || matches!(players[0].motion, spar::Motion::Strike(12));
+                }
+            };
+            for key in keys.split(',') {
+                let pad = key.chars().fold(0, |pad, c| {
+                    pad | match c {
+                        'f' => button::RIGHT,
+                        'b' => button::LEFT,
+                        'u' => button::UP,
+                        'd' => button::DOWN,
+                        'S' => button::TAG,
+                        'T' => button::SHOULDERS[2],
+                        c => c.to_digit(10).map_or(0, |d| button::ATTACKS[d as usize - 1]),
+                    }
+                });
+                play(&mut g, pad, 2);
+                play(&mut g, 0, 3);
+            }
+            play(&mut g, 0, 230);
+            if special {
+                if !used && keys.contains(',') {
+                    missed.push(format!("{} {name} {keys}", f.id));
+                }
+            } else {
+                let steps = keys.split(',').count();
+                strings += usize::from(steps > 1);
+                whole += usize::from(steps > 1 && hits >= steps);
+                if hits < steps {
+                    missed.push(format!("{} {style} {name} {keys}: {hits}", f.id));
+                }
+            }
+        }
+    }
+    println!("{whole} of {strings} strings hit with every strike; not whole: {missed:#?}");
+    assert!(whole * 50 >= strings * 49, "{whole} of {strings}");
     Ok(())
 }

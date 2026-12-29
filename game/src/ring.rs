@@ -5,7 +5,7 @@ use glam::{Vec2, Vec3};
 pub const OPENING: f32 = 2810.;
 pub const MIN_GAP: f32 = 850.;
 const MAX_GAP: f32 = 5700.;
-const RADIUS: f32 = 4640.;
+pub const RADIUS: f32 = 4640.;
 
 pub fn world(p: Vec2, height: f32) -> Vec3 {
     Vec3::new(p.x * 0.001, height, p.y * 0.001)
@@ -60,6 +60,34 @@ impl Camera {
         let weight = if gap > self.gap { 0.18 } else { 0.11 };
         self.gap += (gap - self.gap) * weight;
         self.lift += (lift - self.lift) * if lift > self.lift { 0.23 } else { 0.11 };
+    }
+
+    /// Which way is right on the screen.
+    pub fn right(&self) -> Vec2 {
+        self.axis
+    }
+
+    /// Keeps a crowd in view from the side it began on.
+    pub fn crowd(&mut self, at: &[Vec2], lift: f32) {
+        let (mut low, mut high) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
+        for p in at {
+            let p = Vec2::new(p.dot(self.axis), p.dot(self.axis.perp()));
+            (low, high) = (low.min(p), high.max(p));
+        }
+        if !low.is_finite() {
+            return;
+        }
+        let mid = (low + high) * 0.5;
+        let mid = self.axis * mid.x + self.axis.perp() * mid.y;
+        self.center += (mid - self.center) * 0.12;
+        let gap = (high.x - low.x).max((high.y - low.y) * 1.3).max(OPENING);
+        self.gap += (gap - self.gap) * 0.1;
+        self.lift += (lift - self.lift) * 0.12;
+    }
+
+    /// How wide it looks, in millimetres.
+    pub fn width(&self) -> f32 {
+        self.gap
     }
 
     pub fn frame(&self, aspect: f32, gap: f32) -> (Vec3, f32, f32, f32) {

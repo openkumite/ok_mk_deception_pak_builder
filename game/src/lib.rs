@@ -1,15 +1,22 @@
 //! Local OpenKumite fights and a model viewer using the player's converted disc.
+mod body;
+mod book;
 mod grip;
 mod moves;
 mod movie;
+mod online;
 mod presentation;
 mod ring;
 mod roster;
 mod sound;
-use roster::{FIGHTERS, LADDER, MENU, Menu, Page, STAGES};
+use online::Online;
+use roster::{
+    ARCADE, COLUMNS, EXIT, FIGHTERS, FREE, GALLERY, LADDER, MENU, Menu, ONLINE, PRACTICE, Page, STAGES, TEAMS, VERSUS,
+};
 use sound::Cue;
 use spar::{Mode, Spar};
 mod catalog;
+mod fx;
 mod model;
 mod spar;
 mod ui;
@@ -64,6 +71,7 @@ struct Gallery {
     reload: bool,
     spar: Option<Spar>,
     menu: Menu,
+    online: Online,
     textures: presentation::Textures,
     music: sound::Music,
     movie: Option<Box<movie::Movie>>,
@@ -78,6 +86,7 @@ impl Gallery {
         Ok(Self {
             sections,
             menu: Menu { page: if playable { Page::Title } else { Page::Gallery }, ..Menu::default() },
+            online: Online::load(),
             textures: Default::default(),
             music: Default::default(),
             movie: None,
@@ -94,10 +103,14 @@ impl Gallery {
         self.sections.iter().find(|s| s.name == "Arenas").map_or(&[], |s| &s.archives)
     }
 
+    /// The archives of the match's players.
+    fn cast(&self, game: &Spar) -> Vec<&Archive> {
+        game.cast.iter().map(|&i| &self.sections[0].archives[i]).collect()
+    }
+
     fn preview(&self) -> Result<Preview> {
         if let Some(game) = &self.spar {
-            let players = [self.archive(), &self.section().archives[game.opponent]];
-            return Ok(Preview::Model(Box::new(View::sparring(&self.arenas()[game.arena], players)?)));
+            return Ok(Preview::Model(Box::new(View::sparring(&self.arenas()[game.arena], &self.cast(game))?)));
         }
         Preview::load(self.archive(), self.at.item)
     }
@@ -141,7 +154,7 @@ impl Gallery {
                 self.at.item = if self.at.item < first && first < self.archive().len() { first } else { 0 };
             }
             Key::Button(3) if self.section().name == "Fighters" && !self.arenas().is_empty() => {
-                self.menu.choice = 4;
+                self.menu.choice = GALLERY;
                 self.start();
                 return;
             }
@@ -167,55 +180,141 @@ impl Gallery {
         self.preview = Preview::Error(String::new());
         self.menu.page = page;
         self.reload = page == Page::Gallery;
-        sdk::share_keyboard(false);
+        if page == Page::Title {
+            self.online.leave();
+        }
+        self.share();
         sdk::release_keys();
+    }
+
+    /// Two players may have halves of the keyboard where more than one can play.
+    fn share(&self) {
+        let many = matches!(self.menu.choice, VERSUS | TEAMS | FREE) && !self.online.open;
+        sdk::share_keyboard(many && matches!(self.menu.page, Page::Roster | Page::Battle));
     }
 
     fn start(&mut self) {
         let mode = match self.menu.choice {
-            1 => Mode::Arcade,
-            2 => Mode::Versus,
-            3 => Mode::Practice,
+            ARCADE => Mode::Arcade,
+            VERSUS => Mode::Versus,
+            TEAMS => Mode::Teams,
+            FREE => Mode::Free,
+            PRACTICE => Mode::Practice,
             _ => Mode::Solo,
         };
-        let [one, two] = [0, 1].map(|i| {
-            let id = FIGHTERS[self.menu.fighters[i]].id;
-            let costume = if self.menu.alt[i] { format!("{id}_alt") } else { id.to_string() };
-            self.sections[0]
-                .archives
-                .iter()
-                .position(|a| a.name == costume)
-                .or_else(|| self.sections[0].archives.iter().position(|a| a.name == id))
-                .unwrap_or(0)
-        });
-        let mut opponent = two;
+        let archives = &self.sections[0].archives;
+        let find = |name: &str| archives.iter().position(|a| a.name == name);
         let mut stage = self.menu.stage;
-        if self.menu.choice == 4 {
-            opponent = cycle(self.at.archive, 2, self.sections[0].archives.len());
+        let mut cast: Vec<usize> = vec![];
+        if self.menu.choice == GALLERY {
+            cast.extend([self.at.archive, cycle(self.at.archive, 2, archives.len())]);
         } else {
-            self.at = Position { archive: one, ..Position::default() };
+            for seat in &self.menu.seats {
+                let id = FIGHTERS[seat.fighter].id;
+                let costume = if seat.alt { find(&format!("{id}_alt")) } else { None };
+                cast.push(costume.or_else(|| find(id)).unwrap_or(0));
+            }
             if mode == Mode::Arcade {
                 let (mut id, n) = LADDER[self.menu.bout];
-                if self.archive().name.starts_with(id) {
+                if archives[cast[0]].name.starts_with(id) {
                     id = "scorpion"
                 }
-                opponent = self.sections[0].archives.iter().position(|a| a.name == id).unwrap_or(two);
+                cast.truncate(1);
+                cast.push(find(id).unwrap_or(0));
                 stage = n;
             }
         }
         let arena = self.arenas().iter().position(|a| a.name == STAGES[stage].0).unwrap_or(0);
-        let ids = [self.archive().name.as_str(), self.sections[0].archives[opponent].name.as_str()];
+        let ids: Vec<&str> = cast.iter().map(|&i| archives[i].name.as_str()).collect();
         let skill = if mode == Mode::Arcade { self.menu.bout } else { 0 };
-        self.spar = Some(Spar::new(opponent, arena, mode, ids, skill));
+        let mut game = Spar::new(&cast, arena, mode, &ids, skill);
+        if matches!(mode, Mode::Teams | Mode::Free) {
+            game.humans = self.menu.seats.iter().map(|s| s.human).collect();
+        }
+        game.online = self.online.open;
+        self.spar = Some(game);
         self.menu.page = Page::Battle;
         self.reload = true;
         self.refresh();
-        sdk::share_keyboard(mode == Mode::Versus);
+        self.share();
         sdk::release_keys();
         Cue::Choose.play();
     }
 
-    fn menu_key(&mut self, key: Key) {
+    /// Back to the player select, with everyone who was there.
+    fn reselect(&mut self) {
+        self.menu.seats.iter_mut().for_each(|s| s.locked = false);
+        self.leave(Page::Roster);
+    }
+
+    fn choose_mode(&mut self) {
+        self.menu.bout = 0;
+        match self.menu.choice {
+            EXIT => return sdk::exit(""),
+            GALLERY => {
+                self.at = Position::default();
+                return self.leave(Page::Gallery);
+            }
+            ONLINE => {
+                self.online.note.clear();
+                return self.leave(Page::Online);
+            }
+            ARCADE => self.menu.seat(1, 1),
+            VERSUS => self.menu.seat(2, 2),
+            TEAMS | FREE => self.menu.seat(4, 1),
+            _ => self.menu.seat(2, 1),
+        }
+        self.leave(Page::Roster);
+    }
+
+    fn roster_key(&mut self, player: usize, key: Key) {
+        let back = matches!(key, Key::Back | Key::Button(3));
+        let local = matches!(self.menu.choice, TEAMS | FREE) && !self.online.open;
+        if let Some(seat) = self.menu.seats.get_mut(player).filter(|s| player > 0 && local && !s.human) {
+            // Another player takes the computer's place.
+            (seat.human, seat.locked) = (true, false);
+            return Cue::Choose.play();
+        }
+        let turn = self.menu.turn(player);
+        if back {
+            // Undo the last choice of this player's, or leave.
+            let mine = |i: &usize| *i == player || player == 0 && !self.menu.seats[*i].human;
+            let last = (0..self.menu.seats.len()).rev().filter(mine).find(|i| self.menu.seats[*i].locked);
+            match last {
+                Some(i) => self.menu.seats[i].locked = false,
+                None if player > 0 && local => self.menu.seats[player].human = false,
+                None if self.online.open => {}
+                None => return self.leave(Page::Title),
+            }
+            return Cue::Move.play();
+        }
+        let Some(i) = turn else { return };
+        let seat = &mut self.menu.seats[i];
+        let by = |stride| cycle(seat.fighter, stride, FIGHTERS.len());
+        match key {
+            Key::Left => seat.fighter = by(-1),
+            Key::Right => seat.fighter = by(1),
+            Key::Up => seat.fighter = by(-(COLUMNS as isize)),
+            Key::Down => seat.fighter = by(COLUMNS as isize),
+            Key::Button(1) => seat.alt ^= true,
+            Key::Start | Key::Button(0 | 2) => {
+                seat.locked = true;
+                Cue::Name(seat.fighter).play();
+                if self.menu.seats.iter().all(|s| s.locked) {
+                    if self.menu.choice == ARCADE {
+                        return self.start();
+                    }
+                    self.menu.page = Page::Arena;
+                    self.share();
+                }
+                return;
+            }
+            _ => return,
+        }
+        Cue::Move.play();
+    }
+
+    fn menu_key(&mut self, player: usize, key: Key) {
         let accept = matches!(key, Key::Start | Key::Button(0 | 2));
         let back = matches!(key, Key::Back | Key::Button(3));
         let by = match key {
@@ -242,31 +341,13 @@ impl Gallery {
                 return self.start();
             }
             Page::Title if key == Key::Back => return sdk::exit(""),
-            Page::Title if accept => {
-                self.menu.bout = 0;
-                if self.menu.choice == 4 {
-                    self.at = Position::default();
-                    self.leave(Page::Gallery);
-                } else {
-                    self.menu.page = Page::Roster(0);
-                }
-            }
+            Page::Title if accept => self.choose_mode(),
             Page::Title => self.menu.choice = cycle(self.menu.choice, by, MENU.len()),
-            Page::Roster(i) if back => {
-                self.menu.page = if i == 0 { Page::Title } else { Page::Roster(0) };
-            }
-            Page::Roster(i) if key == Key::Button(1) => self.menu.alt[i] ^= true,
-            Page::Roster(i) if accept => {
-                Cue::Name(self.menu.fighters[i]).play();
-                if self.menu.choice == 1 {
-                    self.menu.bout = 0;
-                    return self.start();
+            Page::Roster => return self.roster_key(player, key),
+            Page::Online => {
+                if self.online.key(key) {
+                    self.leave(Page::Title);
                 }
-                self.menu.page = if i == 0 { Page::Roster(1) } else { Page::Arena };
-            }
-            Page::Roster(i) => {
-                let stride = if matches!(key, Key::Up | Key::Down) { 6 } else { 1 };
-                self.menu.fighters[i] = cycle(self.menu.fighters[i], by * stride, FIGHTERS.len());
             }
             Page::Ending(_) if back => self.leave(Page::Title),
             Page::Ending(i) if accept => {
@@ -276,7 +357,7 @@ impl Gallery {
                     self.menu.page = Page::Ending(i + 1);
                 }
             }
-            Page::Arena if back => self.menu.page = Page::Roster(1),
+            Page::Arena if back => self.reselect(),
             Page::Arena if accept => return self.start(),
             Page::Arena => {
                 let stride = if matches!(key, Key::Up | Key::Down) { 11 } else { 1 };
@@ -315,18 +396,23 @@ impl Gallery {
 }
 
 impl Gallery {
+    /// The name of the match's arena.
+    fn stage(&self) -> Option<&str> {
+        Some(self.arenas().get(self.spar.as_ref()?.arena)?.name.as_str())
+    }
+
     fn controls(&mut self, input: &Input) {
         if self.sections.is_empty() {
             return;
         }
         if let Some(movie) = &mut self.movie {
-            if let Some(&(_, key)) = input.keys.first() {
+            if let Some(&(player, key)) = input.keys.first() {
                 let shortcut = matches!(key, Key::Button(1..=3) | Key::Up | Key::Down | Key::Left | Key::Right);
                 let title = movie.name == movie::TITLE;
                 self.movie = None;
                 self.menu.clock = 0;
                 if title && shortcut {
-                    self.menu_key(key)
+                    self.menu_key(player.into(), key)
                 }
             } else if !movie.advance() {
                 self.movie = movie.next();
@@ -345,28 +431,41 @@ impl Gallery {
             self.menu.clock = 0;
         }
         if let Some(game) = &mut self.spar {
-            if input.keys.iter().any(|(_, k)| *k == Key::Back) {
-                let page = if self.menu.choice == 4 {
-                    Page::Gallery
-                } else if game.paused || game.finished() || game.demo {
-                    Page::Title
+            let pressed = |key: Key| input.keys.iter().any(|(_, k)| *k == key);
+            let over = game.finished() && game.end > 48;
+            if pressed(Key::Back) || pressed(Key::Button(3)) && (game.paused || over) {
+                if self.menu.choice == GALLERY {
+                    self.leave(Page::Gallery);
+                } else if game.paused || game.demo || over && pressed(Key::Back) {
+                    self.leave(Page::Title);
                 } else {
-                    Page::Roster(0)
-                };
-                self.leave(page);
-            } else if game.tick(input) {
+                    self.reselect();
+                }
+                return;
+            }
+            let ticks = game.round.ticks;
+            if game.tick(input) {
                 self.menu.bout += 1;
                 if self.menu.bout == LADDER.len() {
                     self.leave(Page::Ending(0));
                 } else {
                     self.start();
                 }
+            } else if let Preview::Model(view) = &self.preview
+                && game.round.ticks != ticks
+            {
+                view.apart(game);
             }
             return;
         }
         if self.menu.page != Page::Gallery {
-            if let Some(&(_, key)) = input.keys.first() {
-                self.menu_key(key);
+            for &(player, key) in &input.keys {
+                let page = self.menu.page;
+                self.menu_key(player.into(), key);
+                // What is left was meant for the page before.
+                if self.menu.page != page {
+                    return;
+                }
             }
             return;
         }
@@ -412,6 +511,7 @@ impl Game for Gallery {
                 Self {
                     sections: Vec::new(),
                     menu: Menu::default(),
+                    online: Online::load(),
                     textures: Default::default(),
                     music: Default::default(),
                     movie: None,
@@ -426,30 +526,53 @@ impl Game for Gallery {
     }
 
     fn tick(&mut self, input: &Input) {
-        let before = self.spar.as_ref().map(|g| g.round.ticks);
+        let shared;
+        let mut input = input;
+        if self.online.open {
+            let Some(all) = self.sync(input) else {
+                let stage = self.stage().map(str::to_owned);
+                return self.music.sync(self.menu.page, stage.as_deref(), None, false);
+            };
+            shared = all;
+            input = &shared;
+        } else if self.menu.page == Page::Online {
+            self.online.text(&input.text);
+        }
+        let before = self.spar.as_ref().map(|g| (g.round.ticks, g.end));
         self.controls(input);
         if let Some(game) = &self.spar
-            && game.end == 33
-            && let Some(i) = game.round.winner()
+            && let Some((ticks, end)) = before
         {
-            let a = if i == 0 { self.archive() } else { &self.sections[0].archives[game.opponent] };
-            sound::winner(&a.name);
+            let names: Vec<&str> = self.cast(game).iter().map(|a| a.name.as_str()).collect();
+            let winner = game.round.winner().filter(|_| game.end != end);
+            if let Some(i) = winner {
+                match game.end {
+                    33 => sound::winner(names[i]),
+                    200 if game.fatality() => Cue::Fatality.play(),
+                    150 if !game.fatality() && game.round.players[i].hp == 100 => Cue::Flawless.play(),
+                    _ => {}
+                }
+            }
+            if game.end > end {
+                sound::victory(&game.round, &names);
+            }
+            if game.round.ticks > ticks {
+                sound::movement(&game.round, &names, self.stage().unwrap_or_default());
+                if game.finish == 1 {
+                    let loser = game.round.players.iter().position(|p| p.hp == 0);
+                    Cue::Finish(loser.and_then(|i| roster::fighter(names[i])).is_some_and(|f| f.she())).play();
+                }
+            }
         }
-        let stage = self
-            .spar
-            .as_ref()
-            .and_then(|g| self.sections.iter().find(|s| s.name == "Arenas")?.archives.get(g.arena))
-            .map(|a| a.name.as_str());
-        if let Some(game) = &self.spar
-            && let Some(t) = before
-            && game.round.ticks > t
+        if let Preview::Model(view) = &mut self.preview
+            && self.spar.as_ref().is_some_and(|g| !g.paused)
         {
-            let fighters = [self.archive().name.as_str(), self.sections[0].archives[game.opponent].name.as_str()];
-            sound::movement(&game.round, fighters, stage.unwrap_or_default());
+            view.steps += 1;
         }
+        let stage = self.stage().map(str::to_owned);
         self.music.sync(
             self.menu.page,
-            stage,
+            stage.as_deref(),
             self.movie.as_ref().map(|m| m.name),
             self.spar.as_ref().is_some_and(|g| g.paused),
         );

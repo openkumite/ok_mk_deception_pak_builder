@@ -18,12 +18,20 @@ arenas are available from the start.
 - **Kombat** lets you choose your fighter, CPU opponent and arena.
 - **Arcade** puts you through five matches ending with Onaga. Press Enter after each match to advance or retry.
   Beat Onaga to see the champion screen and the two ending illustrations for your fighter.
-- **Versus** is a local two-player match. Choose both fighters in order before the match.
+- **Versus** is a local two-player match. Each player chooses their own fighter.
+- **Team Kombat** is two against two and **Free for All** is four on their own. Up to four people join on the fighter
+  screen by pressing a direction on their controller. Player one chooses for the computer's fighters.
+- **Online** plays Versus, Team Kombat or Free for All between computers. One creates a room, the others join with the
+  same five digits and server. The server is a [matchbox](https://github.com/johanhelsing/matchbox) signalling server
+  you run yourself. Everyone needs the same pak version.
 - **Practice** shows your recent inputs against a stationary opponent. Health refills after a break in the action. There is no time limit.
 - **Gallery** opens the disc browser, including non-roster characters, Konquest scenery and minigame artwork.
+- **Exit** closes the game.
 
 Each match is first to two round wins. A round ends on a knockout or after 60 seconds of combat. Higher health
-wins at time. Draws award neither side a win. **Enter** pauses and shows the controls, then resumes play. **J**
+wins at time. Draws award neither side a win. In a duel, the loser of the last round stays up dazed: the winner
+steps close and presses **Special** for their finishing move from the disc. Any other hit just ends the match. A
+button skips the finishing move after three seconds. **Enter** pauses and shows the controls, then resumes play. **J**
 while paused restarts the match. **Esc** during play returns to selection. From pause or the results screen it
 returns to the main menu. **Enter** after a match plays a rematch or continues the ladder.
 
@@ -40,14 +48,17 @@ returns to the main menu. **Enter** after a match plays a rematch or continues t
 | Lunge or spinning kick | Forward + I or Forward + K | Forward + 2 or Forward + 4 |
 | Throw | U + J | R1 or 1 + 3 |
 | Change fighting style | L | L1 or Tag |
-| Special | U + I | L2 or 1 + 2 |
+| Special | As in the move list, or U + I alone or with a direction | As in the move list, or L2 or 1 + 2 |
 | Break an incoming combo | Forward + O after the second hit | Forward + Block |
 
 **K** starts a quick fight on the title screen and becomes attack 4 during a fight. **O** now blocks.
 The table assumes default OpenKumite bindings. The numbered inputs in Practice correspond to U, I, J and K.
 
-Try **U, U, J** at close range. You can queue the next two hits. Forward always means toward the opponent.
-In addition to the special shortcut, try **Back, Back, U** with Scorpion or **Down, Forward + J** with Sub-Zero.
+Every fighter has the button strings of the original, style by style, with the changes of style inside them. Pause
+with **Enter** and press **U** for the move list: Left and Right turn its pages, three styles and the special moves.
+Try **I, I, L, U, J, J, J** with Scorpion. You can press the next buttons ahead of time. Forward always means toward
+the opponent. High strikes miss a crouching fighter, mid ones break a low block and low ones a high block.
+For specials, try **Back, Forward + U** with Scorpion or **Down, Forward + J** with Sub-Zero.
 A spear pulls the opponent into striking distance and ice leaves them open for a follow-up. Step off the
 attack line before a projectile reaches you, or crouch under it. A wide kick can catch someone circling.
 Throws beat standing guard and deal damage on landing. The three lightning bolts are your breakers for the match.
@@ -67,15 +78,15 @@ Esc to go back.
 
 ## Disc media
 
-Version 0.4 reads the following files directly from the same USA disc used for the models. Rebuild older
-paks from the disc to include these files. Updating game logic alone cannot supply the recordings.
+The builder reads the following files directly from the same USA disc used for the models. Rebuild older
+paks from the disc: this version adds rain, snow, blood and magic, the finishing moves' events, strikes, strings and move lists. Updating game logic alone cannot supply the recordings.
 
 | Disc source | In-game use |
 | --- | --- |
-| `SNDSPS2/MSLASSET.MS2` | 303 samples including announcer calls, fighter voices, steps, menu sounds, weapons and combat effects |
+| `SNDSPS2/MSLASSET.MS2` | 418 samples including announcer calls, fighter voices, steps, menu sounds, weapons and combat effects |
 | `SNDSPS2/MSLASSET.MS4` | 20 stereo music cues, using stream references and timings from the MS2 banks |
 | `MOVIEPS2/{TITLEW,LOGOW,OPENINGW,QUADW}.SFD` | Original MPEG pictures and decoded stereo ADX sound |
-| `MKDA.PAK` | Fighter and stage geometry, special-move props, hit and block sprites, HUD and menu images |
+| `MKDA.PAK` | Fighter and stage geometry, each strike's clip, timing, recovery, damage and height, the numbers of the special moves, button strings, move lists, particle effects, what happens when in a finishing move, both fighters' motion in shared clips, special-move props, hit and block sprites, HUD and menu images |
 
 The builder converts audio to PCM at the disc sample rates. The game decodes the movies with
 `filmcraft-mpeg2v` 0.9.0 (MIT or Apache-2.0). There are no synthesized effects, generated movie clips
@@ -89,12 +100,27 @@ This is an unofficial local adaptation. The [converter](https://github.com/openk
 reads fighter models, motion clips, stages and images from the disc. OpenKumite runs new rules, hit detection,
 timing, effect playback and CPU behaviour. Fighters move on a bounded 3D floor.
 The camera orbits with the line between them and adjusts distance with spacing. On loading a fighter, the
-game samples motion clips to estimate strike timing and reach using hands, feet and weapon tips.
+game samples motion clips to estimate reach using hands, feet and weapon tips.
 
-The simulation is approximate. It uses a common circular arena boundary and a subset of attacks and
-combos. Weapon attachments, damage, movement speeds, lighting and the camera differ from the PS2 game.
-Some special attacks share effects and damage rules. Interactive hazards, multi-level falls, fatalities,
-Konquest, minigame rules and the Krypt video library remain outside this build.
+The simulation is approximate. Strikes and strings follow the disc's tables, and so do the timing, damage, height,
+projectile speed and waiting time of most special moves. Stun, pushes and reach are estimates. A flurry lands as one
+blow with its damage added up. That clips run at sixty frames a second is taken from how fast bodies fall in them.
+Parries and stances share simple rules and have no effects of their own. It uses a common circular arena boundary.
+Weapons and the shapes of the hands follow the disc's own animation tracks. Darrius's blades have none and are placed
+by eye, and so are the heads on Baraka's blade and in Scorpion's hand. Facial expressions are not used. Movement speeds, lighting and the camera differ from the PS2 game.
+Some special attacks share effects and damage rules. Each fighter has one finishing move, in duels only. Its clips, particles,
+cuts and the moment of each come from the disc. Which particles each kind of blood uses, how cut-off parts fall, the size of snowflakes, the
+look of Raiden's bolt, when endless effects stop, and the order in which Darrius takes limbs off are estimates. So are the
+ice about the legs, Sindel's rings and glow, Bo' Rai Cho's gas, where Noob's stars land and how much blood stays on the
+floor: the game's program makes them, and they are set here by eye after a recording of the game. Scorpion's spine sags
+but does not swing. Whoever wins the match plays their own victory clip. Its
+speed, its length, the camera shots and what happens at which frame come from the disc: Scorpion's spear, the energy of
+Raiden, Ermac and Sindel, the sounds and shouts, and the moment Kabal kicks the camera. What the numbers of most shots mean is worked
+out from where the fighters end up, and the camera's distance is measured from a recording of the game. How far the camera flies after the kick
+and when it comes back are measured from a recording of the game. Which shouts are of a kind, the way of the spear and its rope, the
+camera of the finishing moves, the pause before a victory, and that rounds before the last end without one, are estimates.
+Noob and Smoke change places without their smoke. Personal get-ups are not used. It rains in Sky Temple, with lightning whose times and light are measured from a recording of the game, and snows in the catacombs, which only the gallery shows. Yin Yang Island stays sunny:
+its dark, rainy hours are missing. Other stages have no particles of their own. Interactive hazards, multi-level falls, Konquest, minigame rules and the Krypt video library remain outside this build.
 The original executable is not used. The viewer groups clips with the same name. The game clears loose
 objects near the fighters to keep the camera clear.
 

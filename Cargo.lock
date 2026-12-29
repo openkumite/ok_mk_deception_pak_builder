@@ -587,7 +587,7 @@ dependencies = [
 
 [[package]]
 name = "mk_deception_pak"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "filmcraft-mpeg2v",
@@ -673,7 +673,7 @@ dependencies = [
 
 [[package]]
 name = "ok_mk_deception_pak_builder"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "kumite_pak",

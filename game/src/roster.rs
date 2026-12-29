@@ -50,6 +50,10 @@ impl Fighter {
         })
     }
 
+    pub fn she(&self) -> bool {
+        matches!(self.id, "ashrah" | "jade" | "kira" | "limei" | "mileena" | "sindel" | "tanya")
+    }
+
     pub fn head(&self) -> &'static str {
         if self.id == "ashrah" { "ashra" } else { self.portrait() }
     }
@@ -102,11 +106,11 @@ pub const STAGES: [(&str, &str, &str); 22] = [
     ("thepit", "thepit", "THE PIT"),
     ("livingforest", "forest", "LIVING FOREST"),
     ("darkprison", "prison", "DARK PRISON"),
-    ("fortress", "fortress", "QUAN CHIS FORTRESS"),
+    ("fortress", "fortress", "QUAN CHI'S FORTRESS"),
     ("fallingcliff", "cliff", "FALLING CLIFFS"),
     ("dragonmountain", "dragon", "DRAGON MOUNTAIN"),
-    ("hellsfoundry", "foundry", "HELLS FOUNDRY"),
-    ("kangtomb", "kangtomb", "LIU KANGS TOMB"),
+    ("hellsfoundry", "foundry", "HELL'S FOUNDRY"),
+    ("kangtomb", "kangtomb", "LIU KANG'S TOMB"),
     ("kuatanpalace", "kuatan", "KUATAN PALACE"),
     ("lostwarriors", "lostwarriors", "LOST WARRIORS"),
     ("lower_mines", "mines", "LOWER MINES"),
@@ -116,7 +120,7 @@ pub const STAGES: [(&str, &str, &str); 22] = [
     ("reddragon", "reddragon", "RED DRAGON"),
     ("slaughterhouse", "slaughter", "SLAUGHTERHOUSE"),
     ("yinyang", "yinyang", "YIN YANG ISLAND"),
-    ("dka", "dka", "DRAGON KINGS ARENA"),
+    ("dka", "dka", "DRAGON KING'S ARENA"),
 ];
 
 pub const LADDER: [(&str, usize); 5] =
@@ -126,20 +130,52 @@ pub const LADDER: [(&str, usize); 5] =
 pub enum Page {
     #[default]
     Title,
-    Roster(usize),
+    Roster,
     Arena,
+    Online,
     Battle,
     Ending(u8),
     Gallery,
 }
 
-pub const MENU: [&str; 5] = ["KOMBAT", "ARCADE", "VERSUS", "PRACTICE", "GALLERY"];
+pub const KOMBAT: usize = 0;
+pub const ARCADE: usize = 1;
+pub const VERSUS: usize = 2;
+pub const TEAMS: usize = 3;
+pub const FREE: usize = 4;
+pub const ONLINE: usize = 5;
+pub const PRACTICE: usize = 6;
+pub const GALLERY: usize = 7;
+pub const EXIT: usize = 8;
+
+pub const MENU: [(&str, &str); 9] = [
+    ("KOMBAT", "Fight a CPU opponent"),
+    ("ARCADE", "Climb the ladder and face Onaga"),
+    ("VERSUS", "Fight a second local player"),
+    ("TEAM KOMBAT", "Two against two, up to four players"),
+    ("FREE FOR ALL", "Four fighters, each for themselves"),
+    ("ONLINE", "Play over the internet or a local network"),
+    ("PRACTICE", "Train with unlimited time"),
+    ("GALLERY", "Explore models, animations and artwork"),
+    ("EXIT", "Leave the game"),
+];
+
+/// The columns of the player select.
+pub const COLUMNS: usize = 8;
+
+#[derive(Default, Clone, Copy)]
+pub struct Seat {
+    pub fighter: usize,
+    pub alt: bool,
+    pub locked: bool,
+    /// Has a player. The others are the computer's, and the first player chooses for them.
+    pub human: bool,
+}
 
 pub struct Menu {
     pub page: Page,
     pub choice: usize,
-    pub fighters: [usize; 2],
-    pub alt: [bool; 2],
+    pub seats: Vec<Seat>,
     pub stage: usize,
     pub bout: usize,
     pub clock: u32,
@@ -147,6 +183,25 @@ pub struct Menu {
 
 impl Default for Menu {
     fn default() -> Self {
-        Self { page: Page::Title, choice: 0, fighters: [18, 22], alt: [false; 2], stage: 0, bout: 0, clock: 0 }
+        let mut menu = Self { page: Page::Title, choice: KOMBAT, seats: vec![], stage: 0, bout: 0, clock: 0 };
+        menu.seat(2, 1);
+        menu
+    }
+}
+
+impl Menu {
+    /// Empty seats for a new match, the first of them players'.
+    pub fn seat(&mut self, count: usize, humans: usize) {
+        let new = |(i, fighter)| Seat { fighter, human: i < humans, ..Seat::default() };
+        self.seats = [18, 22, 17, 14].into_iter().enumerate().take(count).map(new).collect();
+    }
+
+    /// The seat whose fighter a player is choosing.
+    pub fn turn(&self, player: usize) -> Option<usize> {
+        let open = |i: &usize| !self.seats[*i].locked;
+        if let Some(own) = self.seats.get(player).filter(|s| s.human).map(|_| player).filter(open) {
+            return Some(own);
+        }
+        (0..self.seats.len()).filter(|_| player == 0).find(|i| !self.seats[*i].human && open(i))
     }
 }
