@@ -415,7 +415,7 @@ impl Fx {
             let (u, v, w) = (side(*b, *c), side(*c, *a), side(*a, *b));
             let all = u + v + w;
             let inside = all.abs() > 1e-6 && [u, v, w].iter().all(|s| s / all >= 0.);
-            inside.then(|| (a.y * u + b.y * v + c.y * w) / all)
+            inside.then_some((a.y * u + b.y * v + c.y * w) / all)
         };
         self.floor.iter().filter_map(over).reduce(f32::max).unwrap_or_default()
     }
