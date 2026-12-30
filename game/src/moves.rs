@@ -3,7 +3,8 @@
 use crate::book::Book;
 use crate::fx::{Cue, Pair};
 use crate::spar::{
-    AIR_PUNCH, CAST, Finisher, GRAB, LOW_KICK, LUNGE, Motion, Player, ROUNDHOUSE, SPIN, STEPS, STRIKES, Special,
+    AIR_PUNCH, AIR_TIME, CAST, Finisher, GRAB, LOW_KICK, LUNGE, Motion, Player, ROUNDHOUSE, SPIN, STEPS, STRIKES,
+    Special,
 };
 use glam::{Mat4, Quat, Vec3};
 use kumite_assets::console::formats::gltf_model::{self as gltf, Channel, Clip, ModelData, Track};
@@ -39,6 +40,8 @@ fn groups(bytes: &[u8]) -> Option<[Vec<String>; 3]> {
 }
 
 const COMMON: &[&str] = &[
+    "FLIP_FORWARD",
+    "FLIP_BACKWARD",
     "REACT1",
     "DASH_FORWARD_1",
     "DASH_BACK",
@@ -761,6 +764,8 @@ impl Moves {
             (Motion::BodyHit, 2) => "SHARED_GUT2A",
             (Motion::BodyHit, 3) => "SHARED_HEAD1A",
             (Motion::Fall | Motion::Launch, n) => fall(motion, n),
+            (Motion::Jump, 1) => "SHARED_FLIP_FORWARD",
+            (Motion::Jump, 2) => "SHARED_FLIP_BACKWARD",
             (Motion::Rise, n) => self.rises.get(fall(p.previous.0, n)).map_or("", String::as_str),
             _ => "",
         };
@@ -826,7 +831,11 @@ impl Moves {
             t = 0.;
         }
         if motion == Motion::Jump {
-            t *= 0.62;
+            // When each leaves the ground and is back on it, in ticks; the landing goes on as it is.
+            let (from, to) = [(0., 38.), (10., 62.), (8., 51.)][p.reaction.min(2)];
+            let ground = AIR_TIME as f32;
+            let frame = frame as f32;
+            t = (if frame < ground { from + (to - from) * frame / ground } else { to + frame - ground } / 60.).min(dur);
         }
         if motion == Motion::Strike(CAST) && matches!(p.special, Special::Spear(_)) {
             t = if frame < 31 {
@@ -871,7 +880,10 @@ impl Moves {
                     let far = if free { f32::MAX } else { 0.53 };
                     root.x = shift.x.clamp(-far, far);
                     root.z = shift.z.clamp(-far, far);
-                    if matches!(motion, Motion::Jump | Motion::Strike(6 | AIR_PUNCH)) {
+                    if motion == Motion::Jump {
+                        // (the clip has the height as well)
+                        root.y -= p.height();
+                    } else if matches!(motion, Motion::Strike(6 | AIR_PUNCH)) {
                         root.y = 1.;
                     }
                     result[index].1 = Some(root);

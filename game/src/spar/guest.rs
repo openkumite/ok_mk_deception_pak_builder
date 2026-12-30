@@ -71,27 +71,28 @@ pub struct Hold {
 /// What the disc's number of a joint is on anybody.
 pub fn joint(number: u32) -> Option<Joint> {
     use Joint::*;
+    // (the L of the rigs is the right hand's side)
     Some(match number {
         0x00 => Hips,
         0x06 => Waist,
         0x09 => Chest,
         0x10 => Head,
-        0x0c => CollarL,
-        0x0f => ArmL,
-        0x14 => ElbowL,
-        0x18 => HandL,
-        0x0e => CollarR,
-        0x11 => ArmR,
-        0x15 => ElbowR,
-        0x19 => HandR,
-        0x01 => ThighL,
-        0x04 => KneeL,
-        0x07 => FootL,
-        0x0a => ToeL,
-        0x02 => ThighR,
-        0x05 => KneeR,
-        0x08 => FootR,
-        0x0b => ToeR,
+        0x0c => CollarR,
+        0x0f => ArmR,
+        0x14 => ElbowR,
+        0x18 => HandR,
+        0x0e => CollarL,
+        0x11 => ArmL,
+        0x15 => ElbowL,
+        0x19 => HandL,
+        0x01 => ThighR,
+        0x04 => KneeR,
+        0x07 => FootR,
+        0x0a => ToeR,
+        0x02 => ThighL,
+        0x05 => KneeL,
+        0x08 => FootL,
+        0x0b => ToeL,
         _ => return None,
     })
 }
@@ -773,17 +774,23 @@ impl Guest {
         self.health = (self.health - h.attack.damage).max(0);
         let falls = self.health == 0 || h.attack.knockdown;
         let up = h.attack.rise.is_some_and(|r| r > 0.3);
+        // (one of this game's own blows is answered as in this game)
+        let class = h.attack.name.starts_with("mkd_").then_some(h.attack.limb as usize);
         let p = &mut self.round.players[0];
         p.hp = (self.health as u32).div_ceil(100) as u8;
-        p.set(match h.attack.level {
+        p.set(match (h.attack.level, class) {
             _ if falls && up => Motion::Launch,
             _ if falls => Motion::Fall,
-            Level::High => Motion::Hit,
+            (_, Some(class)) if to_body(class) || class == CAST => Motion::BodyHit,
+            (_, Some(_)) | (Level::High, _) => Motion::Hit,
             _ => Motion::BodyHit,
         });
         (p.frame, p.stun, p.last_hit) = (0, h.attack.stun.clamp(7, 75), 0);
         (p.air, p.veil, p.jump_buffer, p.buffer, p.queue) = (0, 0, 0, None, [None; 6]);
-        p.reaction = usize::from(!falls && h.attack.level == Level::Low);
+        p.reaction = match class {
+            Some(class) => landed(p.motion, class, self.health == 0),
+            None => usize::from(!falls && h.attack.level == Level::Low),
+        };
         self.round.push(0, 1, speed(if falls { 222 } else { 20 }));
         self.calls.extend(sound::moves(&self.round, 0, &self.data.name, ""));
     }
@@ -1034,6 +1041,16 @@ mod tests {
                         let now = play(&mut p, &mut o, [pad, still]);
                         assert!(p.view().attack.is_none_or(|a| a.volumes.iter().all(|v| v.to.is_finite())));
                         hits += now.len();
+                        if let Some(h) = now.first() {
+                            // (as the original has the struck one: by the kind of the blow)
+                            let (class, s) = (h.attack.limb as usize, &o.round.players[0]);
+                            assert!(
+                                matches!(s.motion, Motion::Fall | Motion::Launch)
+                                    || (s.motion == Motion::BodyHit) == to_body(class),
+                                "{name} {class}"
+                            );
+                            assert_eq!(s.reaction, landed(s.motion, class, false), "{name} {class}");
+                        }
                     }
                     if hits != 1 || o.health == 10000 {
                         lacks.push(format!("{name} style {style} button {button}: {hits}"));
