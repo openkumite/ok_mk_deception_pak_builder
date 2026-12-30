@@ -35,6 +35,8 @@ fn optional<T: Default + serde::de::DeserializeOwned>(read: Read, file: &str) ->
     read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
+const JUMP: &str = "JUMP_UP__";
+
 impl<'a> Shelf<'a> {
     pub fn open(read: Read<'a>) -> Result<Self> {
         let (hands, common) = (optional(read, "hands.json"), ModelData::empty());
@@ -62,6 +64,14 @@ impl<'a> Shelf<'a> {
         let bytes = (self.read)(&format!("{name}/costume.glb")).context("Missing fighter")?;
         let mut model = ModelData::from_glb_with(&bytes, None, &|_| true).map_err(|e| anyhow!(e))?;
         self.fit(&mut model, id);
+        // Most have no upright jump of their own: the disc has the same one with each of the six who do.
+        if !model.clips.keys().any(|n| n.starts_with(JUMP))
+            && let Ok(other) = self.clips("scorpion")
+        {
+            for (name, clip) in other.clips.iter().filter(|c| c.0.starts_with(JUMP)) {
+                moves::adopt(&mut model, name, clip, &other.nodes);
+            }
+        }
         let book = self.books.get(id).map(Book::new).unwrap_or_default();
         let mut moves = moves::prepare(&bytes, &mut model, &self.common, book);
         ensure!(!model.clips.is_empty() && !model.joints.is_empty(), "Missing fighter animations");

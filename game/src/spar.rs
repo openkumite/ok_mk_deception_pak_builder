@@ -329,7 +329,9 @@ const WARD: u32 = 300;
 pub const LIMIT: u32 = 60 * 60;
 // Leave 85 ticks for the spoken round number before the Fight cue.
 pub const INTRO: u32 = 120;
-const AIR_TIME: u32 = 40;
+pub const AIR_TIME: u32 = 40;
+/// ... and until they stand again.
+const LANDED: u32 = AIR_TIME + 20;
 const FALL_TIME: u32 = 70;
 
 #[derive(Clone, Copy)]
@@ -451,7 +453,7 @@ impl Player {
 
     pub fn height(&self) -> f32 {
         let t = self.air as f32 / AIR_TIME as f32;
-        3.45 * t * (1. - t)
+        2.24 * t * (1. - t)
     }
 
     pub fn camera_lift(&self) -> f32 {
@@ -476,7 +478,6 @@ impl Player {
             Motion::Hit | Motion::BodyHit => 19,
             Motion::Fall | Motion::Launch => FALL_TIME,
             Motion::Rise => 34,
-            Motion::Jump => AIR_TIME,
             Motion::Breaker => 28,
             _ => return None,
         };
@@ -635,7 +636,7 @@ impl Player {
             {
                 self.set(Motion::Idle);
             }
-            if self.buffer.is_some() && matches!(self.motion, Motion::Strike(_)) && !matches!(i, CAST | RUSH | GRAB) {
+            if self.buffer.is_some_and(|(b, _)| self.follows(b, book)) && !matches!(i, CAST | RUSH | GRAB) {
                 if let Some(free) = self.queue.iter_mut().find(|q| q.is_none()) {
                     *free = Some(i);
                 }
@@ -647,8 +648,9 @@ impl Player {
         let change = pressed & (TAG | SHOULDERS[0]) != 0 && pad & SHOULDERS[2] == 0;
         if change && matches!(self.motion, Motion::Strike(STEPS..)) {
             let push = Some(PUSH + SWITCH);
-            if self.buffer.is_none() {
+            if !self.buffer.is_some_and(|(b, _)| self.follows(b, book)) {
                 self.buffer = push.map(|p| (p, 60));
+                self.queue = [None; 6];
             } else if let Some(free) = self.queue.iter_mut().find(|q| q.is_none()) {
                 *free = push;
             }
@@ -658,6 +660,12 @@ impl Player {
             self.style = (self.style + 1) % self.style_count;
             self.cue = Some(Cue::Swing(false));
         }
+    }
+
+    /// Whether the string of the strike under way goes on with this press.
+    fn follows(&self, action: usize, book: &Book) -> bool {
+        matches!((self.motion, action.checked_sub(PUSH)), (Motion::Strike(i @ STEPS..), Some(push))
+            if book.follow(Some(i - STEPS), self.style, push).is_some())
     }
 
     fn slide(&mut self) {
@@ -685,7 +693,10 @@ impl Player {
             self.air -= 1;
             self.pos += self.axis * self.air_speed as f32;
             if self.air == 0 {
-                self.set(Motion::Idle);
+                // (a strike ends here, a jump in its landing)
+                if self.motion != Motion::Jump {
+                    self.set(Motion::Idle);
+                }
                 self.buffer = None;
             }
         }
@@ -729,11 +740,11 @@ impl Player {
                 if self.frame == strike.contact {
                     return Some(i);
                 }
-                if i >= STEPS && self.frame >= strike.chain && self.air == 0 {
-                    after = self.buffer.filter(|(b, _)| *b >= PUSH).map(|_| i - STEPS);
-                    after = after.filter(|i| {
-                        self.buffer.is_some_and(|(b, _)| book.follow(Some(*i), self.style, b - PUSH).is_some())
-                    });
+                if self.frame >= strike.chain
+                    && self.air == 0
+                    && self.buffer.is_some_and(|(b, _)| self.follows(b, book))
+                {
+                    after = Some(i - STEPS);
                 }
                 hit = self.cancel;
                 let chain = after.is_some()
@@ -747,6 +758,8 @@ impl Player {
                 }
                 // The next one goes on from the pose of this.
                 if after.is_none() {
+                    // (a press long before the end of a string was meant for the string)
+                    self.buffer = self.buffer.filter(|(b, n)| *b < PUSH || *n > 60 - 16);
                     self.set(if self.air > 0 { Motion::Jump } else { Motion::Idle });
                 }
             }
@@ -758,6 +771,7 @@ impl Player {
             self.jump_buffer = 0;
             self.air = AIR_TIME;
             self.air_speed = dir * 53;
+            self.reaction = [2, 0, 1][(dir * facing + 1) as usize];
             self.set(Motion::Jump);
         }
         if self.air == 0 && pad & BLOCK != 0 {
@@ -806,8 +820,12 @@ impl Player {
                 self.strike = book.base[self.style][i];
             }
             let i = self.strike.class;
-            self.buffer = self.queue[0].take().map(|n| (n, 60));
+            // Dialled ahead is only what the string goes on with: the rest of a hammered button is forgotten.
+            self.buffer = self.queue[0].take().filter(|n| self.follows(*n, book)).map(|n| (n, 60));
             self.queue.rotate_left(1);
+            if self.buffer.is_none() {
+                self.queue = [None; 6];
+            }
             if i != CAST {
                 self.cue = Some(if self.style == 2 {
                     Cue::Weapon
@@ -830,6 +848,7 @@ impl Player {
                 self.pos +=
                     (self.axis.perp() * (sin * depth as f32) + self.axis * ((1. - cos) * facing as f32)) * gap as f32;
                 self.step_speed = speed;
+            } else if self.motion == Motion::Jump && self.frame < LANDED && pad == 0 {
             } else {
                 self.step_speed = if dir == facing { 46. } else { 35. };
                 self.pos += self.axis * dir as f32 * self.step_speed;
@@ -887,6 +906,24 @@ pub struct Round {
     pattern: u32,
     /// Of the ring, in millimetres.
     radius: f32,
+}
+
+fn to_body(class: usize) -> bool {
+    matches!(class, LOW | LOW_KICK | KICK | HEAVY | LUNGE | ROUNDHOUSE)
+}
+/// Where a blow of `class` landed, for the clip: head, side of the head, belly, legs, or thrown over by each.
+fn landed(reaction: Motion, class: usize, dead: bool) -> usize {
+    match (reaction, class) {
+        (Motion::Fall, SWEEP) => 1,
+        (Motion::Fall, SPIN | ROUNDHOUSE) => 2,
+        (Motion::Fall, KICK | RUSH) => 3,
+        (Motion::Hit, CROSS | AIR_PUNCH) => 1,
+        (Motion::BodyHit, LOW | LOW_KICK) => 1,
+        (Motion::BodyHit, HEAVY | LUNGE) => 2,
+        (Motion::BodyHit, ROUNDHOUSE) => 3,
+        (Motion::Launch, _) => usize::from(dead),
+        _ => 0,
+    }
 }
 
 impl Round {
@@ -1269,7 +1306,7 @@ impl Round {
             } else {
                 (Motion::Stagger, -((gap - 890).max(0) * 18 / 100), 61)
             }
-        } else if matches!(attack, LOW | LOW_KICK | KICK | HEAVY | LUNGE | ROUNDHOUSE) {
+        } else if to_body(attack) {
             (Motion::BodyHit, if attack == HEAVY { 38 } else { 20 }, 20)
         } else {
             (Motion::Hit, 14, 16)
@@ -1288,18 +1325,7 @@ impl Round {
         // Already in the air.
         other.frame = if juggled { 8 } else { 0 };
         other.stun = stun;
-        // Where it landed, for the clip: head, side of the head, belly, legs, or thrown over by each.
-        other.reaction = match (reaction, attack) {
-            (Motion::Fall, SWEEP) => 1,
-            (Motion::Fall, SPIN | ROUNDHOUSE) => 2,
-            (Motion::Fall, KICK | RUSH) => 3,
-            (Motion::Hit, CROSS | AIR_PUNCH) => 1,
-            (Motion::BodyHit, LOW | LOW_KICK) => 1,
-            (Motion::BodyHit, HEAVY | LUNGE) => 2,
-            (Motion::BodyHit, ROUNDHOUSE) => 3,
-            (Motion::Launch, _) => usize::from(other.hp == 0),
-            _ => 0,
-        };
+        other.reaction = landed(reaction, attack, other.hp == 0);
         let down = other.down();
         self.push(j, i, push);
         sdk::rumble(j as u8, 0.48, 0.12);
@@ -2053,6 +2079,17 @@ mod tests {
     }
 
     #[test]
+    fn a_jump_goes_up_or_flips_its_way_and_lands() {
+        for (pad, flip) in [(UP | BLOCK, 0), (UP | RIGHT, 1), (UP | LEFT, 2)] {
+            let mut r = duel(3000);
+            wait(&mut r, 8, [pad, 0]);
+            assert_eq!((r.players[0].motion, r.players[0].reaction), (Motion::Jump, flip));
+            wait(&mut r, LANDED as usize + 2, [0, 0]);
+            assert_eq!(r.players[0].motion, Motion::Idle);
+        }
+    }
+
+    #[test]
     fn both_players_can_land_the_last_hit() {
         let mut r = duel(920);
         for p in &mut r.players {
@@ -2304,6 +2341,27 @@ mod tests {
         // Another button is not of the string, and is too late to be the start of a new one.
         assert_eq!(play(&[1, 2], 0).players[0].style, 0);
         assert_eq!(play(&[1, 1, TAG, 1, 4], TARGET).players[1].hp, 100);
+    }
+
+    #[test]
+    fn a_hammered_button_stops_with_the_hand() {
+        for button in [1, 2, 4, 8] {
+            let mut r = duel(2400);
+            r.books = vec![book::tests::sample().into(), book::tests::sample().into()];
+            for _ in 0..20 {
+                r.step(&[button, 0]);
+                r.step(&[0, 0]);
+            }
+            let mut begun = 0;
+            for _ in 0..240 {
+                let before = r.players[0].frame;
+                r.step(&[0, 0]);
+                let p = &r.players[0];
+                begun += usize::from(matches!(p.motion, Motion::Strike(_)) && p.frame < before);
+            }
+            // (what the string still has, or the one press just before the end of a strike)
+            assert!(begun <= 2 && r.players[0].free(), "{button}: {begun} more");
+        }
     }
 
     #[test]
