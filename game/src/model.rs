@@ -2,11 +2,13 @@
 use crate::actor::{self, Actor};
 use crate::body::{self, Body};
 use crate::grip::Grip;
+use crate::ground::{Ground, Told};
 use crate::ring::{self, world};
 use anyhow::{Context, Result, anyhow, ensure};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use kumite_assets::console::formats::gltf_model::{self, ModelData};
 use kumite_sdk::scene::{self, Filter, Light, Scene, Surface, Vertex};
+use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::ops::Range;
 use std::sync::Arc;
@@ -364,6 +366,13 @@ pub struct View {
     pub steps: u32,
     fx: Fx,
     storm: Option<Storm>,
+    ground: Arc<Ground>,
+    /// The level in front of the camera, and the triangles of the floor of each.
+    level: usize,
+    floors: Vec<Vec<[Vec3; 3]>>,
+    /// The meshes of the stage, and how far the picture on each goes in a tick.
+    scenery: Vec<(u32, Vec<Vertex>, Option<Vec2>)>,
+    scrolls: Vec<(u32, f32, f32)>,
 }
 
 /// How many metres of a stage a finishing move leaves to see.
@@ -412,12 +421,28 @@ impl View {
             steps: 0,
             fx: Fx::default(),
             storm: files.iter().any(|f| f.file.starts_with("skytemple/")).then(Storm::default),
+            ground: Arc::default(),
+            level: 0,
+            floors: vec![],
+            scenery: vec![],
+            scrolls: vec![],
         };
         let (mut low, mut high) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
         let mut models = files.iter().map(|file| Self::decode(file)).collect::<Result<Vec<_>>>()?;
         if framing == Framing::Ring {
             let id = files.first().and_then(|f| f.file.split('/').next()).unwrap_or_default();
-            view.fx.floor = stage::tidy(id, &mut models);
+            let all = crate::read("arenas.json").ok().and_then(|b| serde_json::from_slice(&b).ok());
+            let told: Option<Told> = all.and_then(|mut a: HashMap<String, Told>| a.remove(id));
+            // A pak without the file has the old ring.
+            view.floors = if let Some(told) = told {
+                view.ground = Arc::new(Ground::new(id, &told));
+                view.scrolls = told.scrolls;
+                let places: Vec<_> = view.ground.levels.iter().map(|l| l.origin).collect();
+                stage::place(&mut models, &places)
+            } else {
+                vec![stage::tidy(id, &mut models)]
+            };
+            view.fx.floor = view.floors[0].clone();
         }
         for model in models {
             view.add(model, &mut low, &mut high, framing == Framing::Ring, false)?;
@@ -664,11 +689,17 @@ impl View {
             };
             let id = self.meshes.len() as u32;
             let storm = self.storm.as_mut().filter(|_| ring).and_then(|s| s.of(tex));
-            let moves = moving || storm.is_some();
+            let object = model.prim_node(p).rsplit_once('#').and_then(|n| n.1.parse::<u32>().ok());
+            let scroll = self.scrolls.iter().find(|s| ring && Some(s.0) == object).map(|s| Vec2::new(s.1, s.2));
+            let travels = ring && self.floors.len() > 1;
+            let moves = moving || storm.is_some() || scroll.is_some() || travels;
             ensure!(scene::mesh(id, material, surface, moves, vertices, &local), "Mesh rejected");
             self.meshes.push(id);
             if let Some(storm) = storm {
                 storm.push((id, vertices.to_vec()));
+            }
+            if scroll.is_some() || travels {
+                self.scenery.push((id, vertices.to_vec(), scroll));
             }
             let twin = twin(&model, tex);
             parts.push(Part { id, vertices: range, material, surface, indices: local, cap, twin });
@@ -724,7 +755,35 @@ impl View {
         }
     }
 
+    /// Shows the level of the arena the round is on, and its moving pictures as they are at this tick.
+    fn scenery(&mut self, level: usize) {
+        let new = level != self.level && level < self.floors.len();
+        if new {
+            let by = self.ground.levels[level].origin - self.ground.levels[self.level].origin;
+            self.level = level;
+            self.fx.floor = self.floors[level].clone();
+            for v in self.scenery.iter_mut().flat_map(|m| &mut m.1) {
+                v.pos = (Vec3::from(v.pos) - by).into();
+            }
+            if let Some(storm) = &mut self.storm {
+                storm.travel(by);
+            }
+        }
+        for (id, points, scroll) in &self.scenery {
+            if let Some(scroll) = scroll {
+                let by = (*scroll * self.tick as f32).fract();
+                let moved = points.iter().map(|v| Vertex { uv: (Vec2::from(v.uv) + by).into(), ..*v });
+                scene::mesh_move(*id, &moved.collect::<Vec<_>>());
+            } else if new {
+                scene::mesh_move(*id, points);
+            }
+        }
+    }
+
     pub fn configure(&self, game: &mut Spar) {
+        if game.round.ticks == 0 {
+            game.round.settle(self.ground.clone());
+        }
         for (i, actor) in self.animated.iter().enumerate() {
             game.round.books[i] = Arc::new(actor.moves.book.clone());
             game.fatal[i] = actor.moves.finish;
@@ -1057,6 +1116,7 @@ impl View {
                 lens = LENS;
             }
             self.tick = game.round.ticks;
+            self.scenery(game.round.level);
         }
         for (i, a) in self.animated.iter_mut().enumerate() {
             let actor = spar.filter(|game| i < game.round.players.len()).map(|game| Actor::of(game, i));

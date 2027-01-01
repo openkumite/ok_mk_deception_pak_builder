@@ -1,5 +1,6 @@
 //! The player's PS2 disc and the game's WebAssembly logic become a standalone OpenKumite pak.
 
+mod arenas;
 mod effects;
 mod fights;
 mod grips;
@@ -16,8 +17,9 @@ pub const GAME: Game = Game {
     id: pack::KIND,
     name: TITLE,
     version: env!("CARGO_PKG_VERSION"),
-    // The converter's format, and what this builder adds to it: 1 the announcer's calls and fights.json.
-    data: pack::FORMAT as u32 * 100 + 4,
+    // The converter's format, and what this builder adds to it: 1 the announcer's calls and fights.json,
+    // 5 arenas.json and the numbers of the scenery.
+    data: pack::FORMAT as u32 * 100 + 5,
     stage: Some("BETA"),
     inputs: &[Input {
         id: pack::KIND,
@@ -33,12 +35,13 @@ pub const GAME: Game = Game {
 };
 
 /// All a match needs beside the converter's archives, for this game's pak and for others with its fighters: moves,
-/// effects and grips go to the `archives`, sounds and music to `media`.
+/// effects, grips and arenas go to the `archives`, sounds and music to `media`.
 pub fn add(disc: &dyn DiscFile, job: &Job, archives: &dyn Vfs, media: &dyn Vfs) -> Result<()> {
     media::sounds(disc, job, media)?;
     fights::convert(disc, archives)?;
     effects::convert(disc, archives)?;
-    grips::convert(disc, archives)
+    grips::convert(disc, archives)?;
+    arenas::convert(disc, archives)
 }
 
 pub struct Deception;

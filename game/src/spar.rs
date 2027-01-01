@@ -1,6 +1,7 @@
 //! Local combat simulation. Distances in millimetres, time in sixtieths of a second.
 //! A strike's contact is decided for both players before either reaction is applied.
 use crate::book::{self, Book, Push, SWITCH};
+use crate::ground::{self, Ground, Level};
 use crate::ring::{self, Camera};
 use crate::sound::Cue;
 use glam::Vec2;
@@ -349,6 +350,8 @@ pub struct Player {
     /// By their finishing move: it leaves them away from `pos`.
     pub won: bool,
     pub pos: Vec2,
+    /// Where they were inside the walls after the last tick.
+    kept: Vec2,
     pub axis: Vec2,
     pub hp: u8,
     pub trail: u8,
@@ -404,6 +407,7 @@ impl Player {
             reaction: 0,
             won: false,
             pos,
+            kept: pos,
             axis: Vec2::X,
             hp: 100,
             trail: 100,
@@ -904,8 +908,9 @@ pub struct Round {
     /// Whoever would lose the match by this blow stays up, dazed, for the finishing move.
     last_chance: Vec<bool>,
     pattern: u32,
-    /// Of the ring, in millimetres.
-    radius: f32,
+    pub ground: Arc<Ground>,
+    /// The level of it they are on.
+    pub level: usize,
 }
 
 fn to_body(class: usize) -> bool {
@@ -932,8 +937,6 @@ impl Round {
         let mut players: Vec<Player> = ids.iter().map(|id| Player::new(Vec2::ZERO, *id)).collect();
         for (i, p) in players.iter_mut().enumerate() {
             let right = i % 2 == 1;
-            let deep = if count > 2 { [-1., -1., 1., 1.][i % 4] * 900. } else { 0. };
-            p.pos = Vec2::new(if right { 0.5 } else { -0.5 } * ring::OPENING, deep);
             (p.team, p.foe, p.hitter) = (teams[i], i ^ 1, i ^ 1);
             (p.side, p.mirror) = (if right { -1 } else { 1 }, right);
         }
@@ -947,12 +950,31 @@ impl Round {
             books: vec![Arc::default(); count],
             last_chance: vec![false; count],
             pattern: 0,
-            radius: ring::RADIUS,
+            ground: Arc::default(),
+            level: 0,
             players,
         };
-        round.choose_foes();
-        round.separate();
+        round.settle(Arc::default());
         round
+    }
+
+    /// Puts everybody where a fight begins on this ground.
+    pub fn settle(&mut self, ground: Arc<Ground>) {
+        (self.ground, self.level) = (ground, 0);
+        let Level { axis, apart, .. } = *self.floor();
+        let crowd = self.players.len() > 2;
+        for (i, p) in self.players.iter_mut().enumerate() {
+            let deep = if crowd { [-1., -1., 1., 1.][i % 4] * 900. } else { 0. };
+            p.pos = axis * (if i % 2 == 1 { 0.5 } else { -0.5 } * apart) + axis.perp() * deep;
+            (p.kept, p.axis) = (p.pos, axis);
+        }
+        self.camera = Camera::along(axis);
+        self.choose_foes();
+        self.separate();
+    }
+
+    pub fn floor(&self) -> &Level {
+        &self.ground.levels[self.level]
     }
 
     fn enemies(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
@@ -1374,7 +1396,7 @@ impl Round {
     fn pass(&mut self, i: usize) {
         let (p, j) = (self.players[i], self.players[i].foe);
         let dir = p.axis * p.side as f32;
-        self.players[i].pos = (self.players[j].pos + dir * 960.).clamp_length_max(self.radius);
+        self.players[i].pos = self.floor().keep(self.players[j].pos, self.players[j].pos + dir * 960.);
         if self.players.len() == 2 {
             for p in &mut self.players {
                 p.side = -p.side;
@@ -1386,10 +1408,8 @@ impl Round {
     fn hold(&mut self, i: usize, j: usize) {
         let dir = self.players[i].axis * self.players[i].side as f32;
         let from = self.players[i].pos;
-        let mut back = 0.;
-        while back < 3200. && (from + dir * (4100. - back)).length() > self.radius {
-            back += 50.;
-        }
+        let back = (4100. + ground::MARGIN - self.floor().reach(from, dir)).clamp(0., 3200.);
+        let back = from.distance(self.floor().keep(from, from - dir * back));
         self.players[i].pos = from - dir * back;
         let p = &mut self.players[j];
         p.pos = from + dir * (1160. - back);
@@ -1400,11 +1420,13 @@ impl Round {
     /// Moves two players apart. Whoever stands at the edge leaves it to the other.
     pub fn shove(&mut self, i: usize, j: usize, by: Vec2) {
         for (me, by) in [(i, by * -0.5), (j, by * 0.5)] {
-            let to = self.players[me].pos + by;
-            let kept = to.clamp_length_max(ring::RADIUS);
+            let from = self.players[me].pos;
+            let to = from + by;
+            let kept = self.floor().keep(from, to);
             self.players[me].pos = kept;
             let other = if me == i { j } else { i };
-            self.players[other].pos = (self.players[other].pos + kept - to).clamp_length_max(ring::RADIUS);
+            let from = self.players[other].pos;
+            self.players[other].pos = self.floor().keep(from, from + kept - to);
         }
     }
 
@@ -1427,11 +1449,38 @@ impl Round {
         p.pos.distance(self.players[p.foe].pos).round() as i32
     }
 
+    /// Two fighters stay inside the walls, and neither too near nor too far from each other.
+    fn pair(&mut self) {
+        let level = self.floor().clone();
+        let kept = [0, 1].map(|i| self.players[i].kept);
+        let mut at = [0, 1].map(|i| level.keep(kept[i], self.players[i].pos));
+        let between = |at: [Vec2; 2]| (at[1] - at[0]).try_normalize().unwrap_or(self.players[0].axis);
+        for _ in 0..4 {
+            let far = at[0].distance(at[1]);
+            let more = far.clamp(ring::MIN_GAP, ring::MAX_GAP) - far;
+            if more.abs() < 0.01 {
+                break;
+            }
+            let way = between(at) * more;
+            // Whoever stands at a wall leaves the rest to the other.
+            let first = level.keep(at[0], at[0] - way * 0.5);
+            let rest = way - (at[0] - first);
+            let second = level.keep(at[1], at[1] + rest);
+            at = [first, second];
+        }
+        if at[0].distance(at[1]) < ring::MIN_GAP - 1. {
+            // In a corner: away from it, along the first wall.
+            let side = between(at).perp() * ring::MIN_GAP;
+            let free = [side, -side].map(|by| level.keep(at[1], at[1] + by));
+            at[1] = if free[0].distance(at[0]) > free[1].distance(at[0]) { free[0] } else { free[1] };
+        }
+        (self.players[0].pos, self.players[1].pos) = (at[0], at[1]);
+    }
+
     fn separate(&mut self) {
         let duel = self.players.len() == 2;
         if duel && !self.players.iter().any(|p| p.motion.paired()) {
-            let [a, b] = ring::constrain([self.players[0].pos, self.players[1].pos], self.players[0].axis);
-            (self.players[0].pos, self.players[1].pos) = (a, b);
+            self.pair();
         } else if !duel {
             for i in 0..self.players.len() {
                 for j in 0..i {
@@ -1445,9 +1494,13 @@ impl Round {
                     }
                 }
             }
+            let level = self.floor().clone();
             for p in &mut self.players {
-                p.pos = p.pos.clamp_length_max(ring::RADIUS);
+                p.pos = level.keep(p.kept, p.pos);
             }
+        }
+        for p in &mut self.players {
+            p.kept = p.pos;
         }
         let right = (!duel).then(|| self.camera.right());
         for i in 0..self.players.len() {
@@ -1619,6 +1672,7 @@ impl Round {
             if let Some(shot) = &mut self.shots[i] {
                 let from = shot.pos;
                 let enemies = before.iter().enumerate().filter(|(_, p)| p.team != before[i].team && !p.beaten());
+                let wall = self.ground.levels[self.level].reach(from, shot.velocity.normalize_or(Vec2::X));
                 let past = enemies.clone().all(|(_, p)| (p.pos - from).dot(shot.velocity) < 0.);
                 let hit = enemies.map(|(j, p)| (j, p.pos - from)).find(|(_, delta)| {
                     let u = (delta.dot(shot.velocity) / shot.velocity.length_squared()).clamp(0., 1.);
@@ -1629,7 +1683,7 @@ impl Round {
                     *attack = Some(CAST);
                     struck[i] = Some((j, shot.kind));
                     self.shots[i] = None;
-                } else if shot.pos.length() > 5400. || past {
+                } else if wall < shot.velocity.length() || past {
                     self.shots[i] = None;
                 }
             }
@@ -1775,7 +1829,9 @@ impl Spar {
         let old = std::mem::take(&mut self.round.players);
         let books = std::mem::take(&mut self.round.books);
         let of = |f: fn(&Player) -> usize| old.iter().map(f).collect::<Vec<_>>();
+        let ground = self.round.ground.clone();
         self.round = Round::new(&old.iter().map(|p| p.first).collect::<Vec<_>>(), &of(|p| p.team));
+        self.round.settle(ground);
         (self.finish, self.dark) = (0, 0);
         self.round.books = books;
         for (new, previous) in self.round.players.iter_mut().zip(&old) {
@@ -1992,13 +2048,11 @@ impl Spar {
             let p = self.round.players[i];
             let dir = p.axis * p.side as f32;
             // Room for both and what they do, away from the edge.
-            let mut at = (p.pos + dir * far * 0.5).clamp_length_max(ring::RADIUS - 1500.);
+            let level = self.round.floor();
+            let mut at = level.within(p.pos, p.pos + dir * far * 0.5, ground::MARGIN + 1500.);
             // The other lands inside too.
-            let land = at + dir * (far * 0.5 + fly);
-            let along = land.dot(dir);
-            let edge = ring::RADIUS - 400.;
-            let most = (edge * edge - (land - dir * along).length_squared()).max(0.).sqrt();
-            at -= dir * (along - most).max(0.);
+            let more = far * 0.5 + fly + ground::MARGIN + 400. - level.reach(at, dir);
+            at = level.keep(at, at - dir * more.max(0.));
             for (n, m, end) in [(i, Motion::Fatal, -0.5), (loser, Motion::Doomed, 0.5)] {
                 let p = &mut self.round.players[n];
                 p.set(m);
@@ -2421,7 +2475,7 @@ mod tests {
             for _ in 0..60 * 400 {
                 game.tick(&Input::default());
                 for p in &game.round.players {
-                    assert!(p.pos.length() <= ring::RADIUS + 1. && p.axis.is_normalized());
+                    assert!(p.pos.length() <= 4641. && p.axis.is_normalized());
                     let foe = &game.round.players[p.foe];
                     assert_ne!(foe.team, p.team);
                     assert!((foe.pos - p.pos).dot(p.axis) * p.side as f32 > -200. || !p.free(), "faces its foe");
@@ -2463,7 +2517,7 @@ mod tests {
         assert_eq!(game.round.gap(0), 1500);
         // However far the other flies, both stay inside.
         let [winner, loser] = both(&game.round, |p| p.pos);
-        assert!(winner.length() < ring::RADIUS && (loser.x + 5000.).abs() < ring::RADIUS, "{winner} {loser}");
+        assert!(winner.length() < 4640. && (loser.x + 5000.).abs() < 4640., "{winner} {loser}");
         for _ in 0..100 {
             game.tick(&Input::default());
         }

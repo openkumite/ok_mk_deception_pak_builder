@@ -193,7 +193,7 @@ impl Guest {
         let bind: Vec<Mat4> = model.inverse_bind.iter().map(|m| m.inverse()).collect();
         let first = Special::for_fighter(name);
         let mut round = Round::new(&[first; 2], &[0, 1]);
-        round.radius = f32::INFINITY;
+        round.settle(Arc::new(Ground::endless()));
         round.books[0] = Arc::new(moves.book.clone());
         round.players[0].style_count = if kit.weapons.is_empty() { 2 } else { 3 };
         let hips = |motion, frame| {

@@ -1,5 +1,5 @@
 //! The arenas as the disc has them, made fit to fight in, for this game and for others.
-use glam::{Quat, Vec2, Vec3};
+use glam::{Quat, Vec3};
 use kumite_assets::console::formats::gltf_model::{self, ModelData};
 use kumite_sdk::scene::Vertex;
 
@@ -23,16 +23,6 @@ fn loose(name: &str, count: u32) -> bool {
                 | "warhammer"
         )
         || name == "lm_rock1" && count < 150
-}
-
-// Loose props and traps are stored in the stage mesh at the origin until the game places them.
-// Clear unplaced objects from the playable disc for every camera bearing.
-fn obscures_ring(triangle: [Vec3; 3]) -> bool {
-    let [a, b, c] = triangle;
-    let min = a.min(b).min(c);
-    let max = a.max(b).max(c);
-    let nearest = Vec2::new(min.x.max(0.) + max.x.min(0.), min.z.max(0.) + max.z.min(0.));
-    min.y < 3.1 && max.y > 0.075 && nearest.length_squared() < 5.15_f32.powi(2)
 }
 
 /// The console doubles the light baked into its scenery, where the converted colours stop at one. The dark stages
@@ -60,18 +50,22 @@ fn light([r, g, b, _]: [f32; 4]) -> f32 {
 /// Puts the ring of an arena at the origin, in the light it has on the console, with nothing in the way. Gives the
 /// triangles of its floor.
 pub fn tidy(id: &str, models: &mut [ModelData]) -> Vec<[Vec3; 3]> {
-    expose(models);
-    let place = match id {
+    let origin = match id {
         // The sand platform in Lost Warriors sits above the lower level.
-        "lostwarriors" => Vec3::Y * -21.69,
-        // In Beetle Lair the glass case marks the centre of the room.
-        // The starting positions sit on the near side of the case.
-        "beetlelair" => Vec3::new(1., 0., -8.2),
+        "lostwarriors" => Vec3::Y * 21.69,
+        // The starting positions sit on the near side of the glass case.
+        "beetlelair" => Vec3::new(-1., 0., 6.5),
         _ => Vec3::ZERO,
     };
-    let mut floor = vec![];
+    place(models, &[origin]).pop().unwrap_or_default()
+}
+
+/// Puts the first of these places at the origin. Gives the triangles of the floor at each, about it.
+pub fn place(models: &mut [ModelData], places: &[Vec3]) -> Vec<Vec<[Vec3; 3]>> {
+    expose(models);
+    let first = places.first().copied().unwrap_or_default();
+    let mut floors = vec![vec![]; places.len()];
     for model in models {
-        model.vertices.iter_mut().for_each(|v| v.pos = (Vec3::from(v.pos) + place).into());
         // Where their joints have them.
         let mut stands: Vec<Vec3> = model.vertices.iter().map(|v| v.pos.into()).collect();
         if !model.joints.is_empty() {
@@ -108,19 +102,25 @@ pub fn tidy(id: &str, models: &mut [ModelData]) -> Vec<[Vec3; 3]> {
             }
             for t in kept[from..].as_chunks::<3>().0 {
                 let t = t.map(|i| stands[i as usize]);
-                if t.iter().all(|p| (-0.1..0.3).contains(&p.y)) && t[0].distance(t[1]) > 0. {
-                    floor.push(t);
+                if t[0].distance(t[1]) == 0. {
+                    continue;
+                }
+                for (floor, at) in floors.iter_mut().zip(places) {
+                    if t.iter().all(|p| (-0.1..0.3).contains(&(p.y - at.y))) {
+                        floor.push(t.map(|p| p - at));
+                    }
                 }
             }
             (p.first_index, p.count) = (from as u32, (kept.len() - from) as u32);
         }
         model.prims.retain(|p| p.count > 0);
         model.indices = kept;
+        model.vertices.iter_mut().for_each(|v| v.pos = (Vec3::from(v.pos) - first).into());
     }
-    floor
+    floors
 }
 
-/// The triangles that are not in the way. A strip restart between far pieces, such as opposite trees in the
+/// The triangles that are meant. A strip restart between far pieces, such as opposite trees in the
 /// Courtyard, draws a sliver across the stage: one of a few many times longer than the rest.
 fn clear<'a>(
     indices: &'a [u32],
@@ -133,7 +133,7 @@ fn clear<'a>(
     lengths.sort_by(f32::total_cmp);
     let nth = |n: usize| lengths.get(n).copied().unwrap_or_default();
     let join = (nth(lengths.len() / 2) * 8.).max(nth(lengths.len().saturating_sub(5)) * 1.6).max(14.);
-    let seen = move |t: &&[u32; 3]| bolt || !obscures_ring(corners(t)) && length(corners(t)) <= join;
+    let seen = move |t: &&[u32; 3]| bolt || length(corners(t)) <= join;
     all.iter().filter(seen).copied()
 }
 
@@ -160,6 +160,15 @@ pub struct Seen {
 }
 
 impl Storm {
+    /// The ring is at another place of the arena now.
+    pub fn travel(&mut self, by: Vec3) {
+        for v in self.dark.iter_mut().chain(&mut self.flames).flat_map(|m| &mut m.1) {
+            v.pos = (Vec3::from(v.pos) - by).into();
+        }
+        // They are laid out anew with the next light.
+        self.light = 0.;
+    }
+
     /// The list that a mesh with this texture belongs in, unless it stays as it is.
     pub fn of(&mut self, texture: &str) -> Option<&mut Vec<(u32, Vec<Vertex>)>> {
         match texture {

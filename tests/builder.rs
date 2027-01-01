@@ -46,7 +46,7 @@ fn the_module_and_cli_describe_one_required_disc() {
     assert_eq!((game.id, input.id, input.kind, input.required), ("mkd", "mkd", InputKind::Image, true));
     assert_eq!(game.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(game.stage, Some("BETA"));
-    assert_eq!(game.data, ok_mk_deception_converter::pack::FORMAT as u32 * 100 + 4);
+    assert_eq!(game.data, ok_mk_deception_converter::pack::FORMAT as u32 * 100 + 5);
     for export in ["kumite_start", "kumite_tick", "kumite_draw", "kumite_api"] {
         assert!(Deception.logic().windows(export.len()).any(|w| w == export.as_bytes()));
     }
@@ -75,7 +75,7 @@ fn verify(path: &Path, counts: (usize, usize, usize)) -> Result<()> {
         let films = inventory("assets/movie/", ".wav");
         let chunks = inventory("assets/movie/", ".m2v");
         assert_eq!((sfx, tracks, films, chunks), (418, 20, 4, 359));
-        assert_eq!(names.len(), 33 + counts.1 + counts.2 + sfx + tracks + films + chunks);
+        assert_eq!(names.len(), 34 + counts.1 + counts.2 + sfx + tracks + films + chunks);
         let loops: std::collections::BTreeMap<String, u32> =
             serde_json::from_slice(&pak.read("assets/music/loops.json")?)?;
         assert_eq!(loops.len(), tracks);

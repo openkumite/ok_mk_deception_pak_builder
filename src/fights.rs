@@ -144,6 +144,11 @@ fn listed(s: &Script, kind: &str) -> Vec<String> {
 pub fn calls(body: &[u32]) -> Vec<(u32, &[u32])> {
     let (mut out, mut at) = (vec![], 0);
     while let Some([call, size, rest @ ..]) = body.get(at..) {
+        // A return is one word alone.
+        if *call == 0 {
+            at += 1;
+            continue;
+        }
         let n = (size & 0xffff) as usize;
         let Some(given) = rest.get(..n) else { break };
         out.push((call & 0xff_ffff, given));

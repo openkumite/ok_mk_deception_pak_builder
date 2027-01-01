@@ -4,8 +4,7 @@ use glam::{Vec2, Vec3};
 
 pub const OPENING: f32 = 2810.;
 pub const MIN_GAP: f32 = 850.;
-const MAX_GAP: f32 = 5700.;
-pub const RADIUS: f32 = 4640.;
+pub const MAX_GAP: f32 = 5700.;
 
 pub fn world(p: Vec2, height: f32) -> Vec3 {
     Vec3::new(p.x * 0.001, height, p.y * 0.001)
@@ -13,26 +12,6 @@ pub fn world(p: Vec2, height: f32) -> Vec3 {
 
 pub fn yaw(axis: Vec2) -> f32 {
     (-axis.y).atan2(axis.x)
-}
-
-pub fn constrain(mut positions: [Vec2; 2], fallback: Vec2) -> [Vec2; 2] {
-    // Project the pair back onto the floor as a unit. At a wall the other
-    // player absorbs the remaining displacement instead of overlapping.
-    for p in &mut positions {
-        *p = p.clamp_length_max(RADIUS);
-    }
-    let delta = positions[1] - positions[0];
-    let distance = delta.length();
-    let axis = delta.try_normalize().unwrap_or(fallback);
-    let half = axis * (distance.clamp(MIN_GAP, MAX_GAP) * 0.5);
-    let mut mid = (positions[0] + positions[1]) * 0.5;
-    if distance < MIN_GAP {
-        let along = mid.dot(axis);
-        let side = (mid - axis * along).clamp_length_max((RADIUS * RADIUS - half.length_squared()).sqrt());
-        let allowance = ((RADIUS * RADIUS - side.length_squared()).sqrt() - MIN_GAP * 0.5).max(0.);
-        mid = side + axis * along.clamp(-allowance, allowance);
-    }
-    [mid - half, mid + half]
 }
 
 #[derive(Clone, Copy)]
@@ -60,6 +39,11 @@ impl Camera {
         let weight = if gap > self.gap { 0.18 } else { 0.11 };
         self.gap += (gap - self.gap) * weight;
         self.lift += (lift - self.lift) * if lift > self.lift { 0.23 } else { 0.11 };
+    }
+
+    /// At the start of a round, with the first player on the left.
+    pub fn along(axis: Vec2) -> Self {
+        Self { axis, ..Self::default() }
     }
 
     /// Which way is right on the screen.
