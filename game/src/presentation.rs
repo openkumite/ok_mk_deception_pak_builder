@@ -1,7 +1,7 @@
 //! Screen art, portraits, lettering and HUD components come from the local pak.
 //! Positions use a 1280 x 720 canvas. Each uploaded texture lives across screens.
 use crate::{
-    Gallery, Preview,
+    Gallery, Preview, arms,
     online::MODES,
     roster::{self, ARCADE, COLUMNS, FIGHTERS, FREE, LADDER, MENU, Page, STAGES, TEAMS},
     spar::{LIMIT, Mode, Motion, Spar, Special},
@@ -584,6 +584,7 @@ impl Painter<'_> {
         }
         self.effects(g, game);
         let fighters = g.cast(game);
+        let arm = g.arenas().get(game.arena).and_then(|a| arms::of(&a.name));
         let names: Vec<String> = fighters.iter().map(|a| roster::label(a)).collect();
         // They leave before a finishing move.
         self.lift = game.dark as f32 * 12.;
@@ -628,7 +629,10 @@ impl Painter<'_> {
             }
             if let Some(f) = roster::fighter(id) {
                 let style = f.styles.get(p.style).copied().or_else(|| f.weapon_style()).unwrap_or(f.styles[0]);
-                let path = format!("{}/tga_style_{}", f.id, style);
+                let path = match arm.filter(|_| p.style == arms::ARMED) {
+                    Some(arm) => format!("{}/tga_style_{}", arm.arena, arm.style),
+                    None => format!("{}/tga_style_{}", f.id, style),
+                };
                 self.art(&path, [mirror(38., 316.), 647., 316., 37.]);
             } else if id == "dragonking" {
                 self.art("dragonking/tga_style_dragon_king", [mirror(48., 248.), 647., 248., 36.]);

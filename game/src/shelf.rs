@@ -96,7 +96,7 @@ impl<'a> Shelf<'a> {
         // Only Shujinko's finishing move has two.
         let used = if id == "shujinko" { 1 } else { weapons.len() };
         if !weapons.is_empty() {
-            moves.measure(&model, &weapons.iter().take(used).map(|w| w.0).collect::<Vec<_>>());
+            moves.measure(&model, &weapons.iter().take(used).map(|w| w.0).collect::<Vec<_>>(), 2..3);
         }
         let projectile = match id {
             "subzero" => object("iceball")?,

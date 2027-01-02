@@ -2,14 +2,15 @@
 use glam::{Quat, Vec3, Vec4};
 use kumite_assets::console::formats::gltf_model::{self, ModelData, Prim};
 use kumite_sdk::scene::Vertex;
+use std::collections::HashSet;
 
 use crate::ground::Level;
-use crate::{extras, scenery, walls};
+use crate::{arms, extras, scenery, walls};
 
 /// What the program places, or shows only at times, in arenas whose scripts do not say so. It takes the same space as
 /// the ring.
 fn loose(id: &str, object: Option<u32>, name: &str, count: u32) -> bool {
-    if id == "thepit" {
+    if id == "thepit" || object.is_some_and(|n| arms::lies(id, n)) {
         return false;
     }
     // The pieces of a fence, of the cells and of the blood are where the arena's middle is.
@@ -28,6 +29,17 @@ pub fn object(model: &ModelData, p: &Prim) -> Option<u32> {
     // Models that are put up beside the scenery have numbers of their own.
     let beside = ["skytemple_banners", "kp_banners", "nb_lightbeams"].contains(&name);
     Some(n.parse::<u32>().ok()? + if beside { 1000 } else { 0 })
+}
+
+/// Where the disc has an object, by the nodes it hangs on.
+fn stood(model: &ModelData, p: &Prim) -> Vec3 {
+    let mut node = model.nodes.get(p.node as usize);
+    let mut at = Vec3::ZERO;
+    while let Some(n) = node {
+        at = n.t + n.r * (n.s * at);
+        node = n.parent.and_then(|i| model.nodes.get(i));
+    }
+    at
 }
 
 /// The lowest and the highest corner of the room it takes.
@@ -147,8 +159,11 @@ pub fn place(id: &str, models: &mut [ModelData], places: &[Vec3], ambient: [f32;
             }
         }
         let (all, mut kept) = (std::mem::take(&mut model.indices), vec![]);
+        // Where the disc has them: the scripts put them elsewhere, not so far from there.
+        let own: Vec<_> = model.prims.iter().map(|p| stood(model, p)).collect();
+        let mut put = HashSet::new();
         let objects: Vec<_> = model.prims.iter().map(|p| object(model, p)).collect();
-        for (p, object) in model.prims.iter_mut().zip(objects) {
+        for ((p, object), own) in model.prims.iter_mut().zip(objects).zip(own) {
             let gone = object.is_some_and(|n| {
                 !walls::instead(id, n)
                     && !extras::flies(id, n)
@@ -169,6 +184,18 @@ pub fn place(id: &str, models: &mut [ModelData], places: &[Vec3], ambient: [f32;
                     vertices.iter_mut().for_each(|v| v.color[..3].fill(0.12 * 0.12));
                 }
                 kept.extend_from_slice(indices);
+            }
+            if let Some((to, turn)) = object.and_then(|n| arms::put(id, n)) {
+                let turn = Quat::from_rotation_y(turn);
+                for &i in &kept[from..] {
+                    // (its pieces share corners)
+                    if put.insert(i) {
+                        let (v, at) = (&mut model.vertices[i as usize], &mut stands[i as usize]);
+                        *at = to + turn * (*at - own);
+                        v.pos = (*at).into();
+                        v.normal = (turn * Vec3::from(v.normal)).into();
+                    }
+                }
             }
             // Its copies, each with corners of its own.
             let copies = object.map_or(vec![], |n| scenery::copies(id, n));

@@ -2,7 +2,7 @@
 //! in them. Written as `hands.json`, the shapes by their number on the disc, and a `grips.json` beside each fighter.
 
 use crate::effects::{FINISH, half, keys, turned};
-use crate::fights::word;
+use crate::fights::{ARMS, word};
 use anyhow::{Context, Result};
 use ok_converter_common::io::DiscFile;
 use ok_mk_deception_converter::archive::{ANIMATION, Pak, entries};
@@ -68,7 +68,7 @@ fn grips(b: &[u8]) -> Result<Option<Value>> {
 
 fn read(disc: &dyn DiscFile, mut write: impl FnMut(&str, Value) -> Result<()>) -> Result<()> {
     let mut pak = Pak::open(disc)?;
-    for name in FINISH.iter().map(|f| f.0).chain(["fatalityanims", HANDS]) {
+    for name in FINISH.iter().map(|f| f.0).chain(["fatalityanims", HANDS]).chain(ARMS) {
         // A disc without a fighter gets no file for them.
         let Some(entry) = pak.find(name) else { continue };
         let bytes = pak.read(&entry)?;
@@ -112,6 +112,11 @@ mod tests {
         let disc = ok_converter_common::disc::Disc::open_path(std::path::Path::new(&path))?;
         let mut all = Map::new();
         read(disc.data()?, |name, value| {
+            if let Some(to) = std::env::var_os("OK_GRIPS_DIR") {
+                let to = std::path::Path::new(&to).join(name);
+                std::fs::create_dir_all(to.parent().context("no folder")?)?;
+                std::fs::write(to, serde_json::to_vec(&value)?)?;
+            }
             all.insert(name.to_owned(), value);
             Ok(())
         })?;

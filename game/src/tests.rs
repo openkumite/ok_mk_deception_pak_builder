@@ -416,3 +416,57 @@ fn the_whole_move_list_works() -> Result<()> {
     assert!(whole * 50 >= strings * 49, "{whole} of {strings}");
     Ok(())
 }
+
+#[test]
+fn weapons_are_taken_off_the_ground_all_round() -> Result<()> {
+    let Some(path) = std::env::var_os("OK_MKD_PAK") else { return Ok(()) };
+    let mut pak = kumite_pak::Pak::open(BufReader::new(File::open(path)?))?;
+    sdk::set_handler(move |call| match call {
+        Call::FileSize(path) => postcard::to_allocvec(&pak.size(path)?).ok(),
+        Call::FileRead { path, from, len } => pak.read_part(path, from, len).ok(),
+        _ => Some(Vec::new()),
+    });
+    let shelf = shelf::Shelf::open(&crate::read)?;
+    // Each stands on its floor: how high its lowest corner is over the glow below it.
+    for (arena, weapon, glow) in [("skytemple", 55, 18), ("kangtomb", 161, 103), ("slaughterhouse", 150, 21)] {
+        let Ok(bytes) = crate::read(&format!("{arena}/background.glb")) else { continue };
+        let model = kumite_assets::console::formats::gltf_model::ModelData::from_glb_with(&bytes, None, &|_| true)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        let mut all = [model];
+        stage::place(arena, &mut all, &[glam::Vec3::ZERO], [0.; 3]);
+        let low = |object| {
+            let prims = all[0].prims.iter().filter(|p| stage::object(&all[0], p) == Some(object));
+            let corners = prims.flat_map(|p| &all[0].indices[p.first_index as usize..][..p.count as usize]);
+            corners.map(|i| all[0].vertices[*i as usize].pos[1]).fold(f32::INFINITY, f32::min)
+        };
+        let over = low(weapon) - low(glow);
+        assert!((-0.3..0.3).contains(&over), "{arena}: {over}");
+    }
+    for arena in ["beetlelair", "kangtomb", "reddragon", "skytemple", "slaughterhouse"] {
+        let Some(rack) = arms::Rack::open(&shelf, arena)? else { continue };
+        for id in ["scorpion", "sindel"] {
+            let mut kit = shelf.fighter(id)?;
+            let own = kit.moves.book.steps.len();
+            rack.teach(&mut kit.model, &mut kit.moves).expect("a grip");
+            let book = &kit.moves.book;
+            let strikes: Vec<_> = book.steps[own..].iter().collect();
+            assert!(
+                strikes.len() >= 10 && strikes.iter().all(|s| s.style == arms::ARMED),
+                "{arena}: {}",
+                strikes.len()
+            );
+            assert!(book.roots[arms::ARMED].len() >= 8, "{arena}");
+            let far = strikes.iter().map(|s| s.strike.reach).max();
+            assert!(far > Some(1700), "{arena} {id}: {far:?}");
+            assert_eq!(book.picks.len(), arms::CLIPS);
+            // There is one within an eighth of a turn of any direction.
+            for n in 0..16 {
+                let to = glam::Vec2::from_angle(n as f32 * std::f32::consts::TAU / 16.);
+                let near = book.picks.iter().enumerate().filter(|(n, _)| *n != arms::UNUSED);
+                let near = near.map(|(_, p)| p[0].normalize_or_zero().dot(to)).fold(-1., f32::max);
+                assert!(near > 0.7, "{arena} {id}: {to} {near}");
+            }
+        }
+    }
+    Ok(())
+}

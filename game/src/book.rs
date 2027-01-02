@@ -1,11 +1,12 @@
 //! What a fighter can do, read from the disc by the builder (`fights.json`): strikes, button strings and specials.
+use crate::arms::ARMED;
 use crate::fx::Cue;
 use crate::spar::{self, Fall, Height, Motion, Player, STRIKES, Special, Strike, Style};
 use glam::{Mat4, Vec2, Vec3};
 use kumite_sdk::button::*;
 use serde::Deserialize;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Blow {
     /// Its buttons: `2,2,b+1`.
     keys: String,
@@ -55,7 +56,7 @@ impl Fact {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Fight {
     styles: Vec<Vec<Blow>>,
     list: Vec<(usize, String, String)>,
@@ -216,9 +217,12 @@ pub struct Skill {
 #[derive(Clone)]
 pub struct Book {
     /// The strikes of a fighter without a book, and everybody's in the air.
-    pub base: [Style; 3],
+    pub base: [Style; 4],
     pub steps: Vec<Step>,
-    pub roots: [Vec<usize>; 3],
+    pub roots: [Vec<usize>; 4],
+    /// Where the hand of each clip that takes a weapon off the ground is when it does, ahead and to their left: from
+    /// where they stood, and from their hips.
+    pub picks: Vec<[Vec2; 2]>,
     pub skills: Vec<Skill>,
     pub facts: Vec<Fact>,
     /// The move list: its style (3 the specials), a name, the buttons.
@@ -233,9 +237,10 @@ pub struct Book {
 impl Default for Book {
     fn default() -> Self {
         Self {
-            base: [STRIKES; 3],
+            base: [STRIKES; 4],
             steps: vec![],
             roots: Default::default(),
+            picks: vec![],
             skills: vec![],
             facts: vec![],
             list: vec![],
@@ -274,10 +279,31 @@ impl Book {
                 book.skills.push(Skill { keys, kind });
             }
         }
-        for i in 0..book.steps.len() {
+        book.link(0);
+        book.list.clone_from(&fight.list);
+        book.facts.clone_from(&fight.skills);
+        book.finish.clone_from(&fight.finish);
+        book.victory = fight.victory.clone().unwrap_or_default();
+        book
+    }
+
+    /// The strikes of a weapon from the ground, which nobody has a move list for.
+    pub fn arm(&mut self, fight: &Fight) {
+        let Some(blows) = fight.styles.first() else { return };
+        let (first, mut styles) = (self.steps.len(), vec![vec![]; ARMED]);
+        styles.push(blows.clone());
+        for b in blows {
+            self.add(&styles, ARMED, &b.keys);
+        }
+        self.link(first);
+    }
+
+    /// What the place in a string makes of the strikes from this one on.
+    fn link(&mut self, first: usize) {
+        for i in first..self.steps.len() {
             // The last strike of a whole string knocks down.
-            let deep = book.depth(i);
-            let s = &mut book.steps[i];
+            let deep = self.depth(i);
+            let s = &mut self.steps[i];
             if s.next.is_empty() && deep >= 3 && s.strike.fall == Fall::No {
                 s.strike.fall = Fall::Down;
             }
@@ -286,11 +312,6 @@ impl Book {
                 s.strike.fall = Fall::Up;
             }
         }
-        book.list.clone_from(&fight.list);
-        book.facts.clone_from(&fight.skills);
-        book.finish.clone_from(&fight.finish);
-        book.victory = fight.victory.clone().unwrap_or_default();
-        book
     }
 
     fn depth(&self, i: usize) -> usize {

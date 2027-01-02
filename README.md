@@ -63,6 +63,10 @@ A spear pulls the opponent into striking distance and ice leaves them open for a
 attack line before a projectile reaches you, or crouch under it. A wide kick can catch someone circling.
 Throws beat standing guard and deal damage on landing. The three lightning bolts are your breakers for the match.
 
+Five arenas have a weapon of their own lying about: the Sky Temple, Kang's Tomb, the Red Dragon's hall once its gem
+is broken, and the lower levels of the Beetle Lair and the Slaughterhouse. Stand near it and press the throw to take it;
+changing style puts it back.
+
 Press **L** twice from the opening stance to draw a weapon. The third style has longer reach on weapon strikes,
 with a damage penalty when you get hit. Noob-Smoke cycles between two unarmed styles. The bar beneath the style
 name displays special recovery.

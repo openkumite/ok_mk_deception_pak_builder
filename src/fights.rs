@@ -332,6 +332,9 @@ fn style(s: &Script) -> Vec<Value> {
     out
 }
 
+/// The arenas where a weapon lies, with its strikes and clips.
+pub const ARMS: [&str; 5] = ["beetlelair", "skytemple", "slaughterhouse", "kangtomb", "reddragon"];
+
 pub fn convert(disc: &dyn DiscFile, out: &dyn Vfs) -> Result<()> {
     let all = read(disc)?;
     // A disc without fighters gets no file, and the game its general rules.
@@ -363,7 +366,9 @@ fn read(disc: &dyn DiscFile) -> Result<Map<String, Value>> {
                 styles.push(style(&s));
             }
         }
-        if !list.is_empty() && styles.len() > 1 {
+        if ARMS.contains(&e.name.as_str()) {
+            all.insert(e.name, json!({ "styles": styles, "list": [], "skills": [] }));
+        } else if !list.is_empty() && styles.len() > 1 {
             let fight = json!({
                 "styles": styles, "list": list, "skills": specials, "finish": finish, "victory": won,
             });
@@ -421,8 +426,9 @@ mod tests {
         assert!(all.iter().filter(|(_, f)| f["victory"]["shots"][0].is_array()).count() >= 24);
         assert!(!strike["after"].as_array().unwrap().is_empty());
         for (id, f) in &all {
+            assert!(!ARMS.contains(&id.as_str()) || f["styles"].as_array().is_some_and(|s| s.len() == 1), "{id}");
             for style in f["styles"].as_array().into_iter().flatten().filter_map(Value::as_array) {
-                assert!(style.len() >= 12, "{id} has {} strikes in a style", style.len());
+                assert!(style.len() >= 10, "{id} has {} strikes in a style", style.len());
             }
         }
         Ok(())

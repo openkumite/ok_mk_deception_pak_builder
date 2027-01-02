@@ -197,18 +197,29 @@ pub struct Ground {
     pub levels: Vec<Level>,
     /// What is beyond its edges, as numbers of the `TRAPS`.
     pub traps: Vec<usize>,
+    /// The weapon that lies there.
+    pub arm: Option<Lies>,
+}
+
+/// Where a weapon lies for whoever takes it.
+#[derive(Clone, Copy, Debug)]
+pub struct Lies {
+    pub level: usize,
+    pub at: Vec2,
+    /// Inside something of glass, until that breaks.
+    pub behind: bool,
 }
 
 impl Default for Ground {
     fn default() -> Self {
-        Self { levels: vec![Level::default()], traps: vec![] }
+        Self { levels: vec![Level::default()], traps: vec![], arm: None }
     }
 }
 
 impl Ground {
     /// Without an end, for other games.
     pub fn endless() -> Self {
-        Self { levels: vec![Level { radius: f32::INFINITY, ..Level::default() }], traps: vec![] }
+        Self { levels: vec![Level { radius: f32::INFINITY, ..Level::default() }], traps: vec![], arm: None }
     }
 
     pub fn new(id: &str, told: &Told) -> Self {
@@ -254,7 +265,7 @@ impl Ground {
             }
         };
         let levels: Vec<_> = told.levels.iter().enumerate().map(level).collect();
-        if levels.is_empty() { Self::default() } else { Self { levels, traps: trap::of(id) } }
+        if levels.is_empty() { Self::default() } else { Self { levels, traps: trap::of(id), arm: None } }
     }
 }
 

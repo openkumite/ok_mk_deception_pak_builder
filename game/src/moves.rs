@@ -1,16 +1,18 @@
 //! Preserve the style group order from the GLB. The general purpose glTF loader
 //! indexes clips by name, which loses the distinction between martial arts.
+use crate::arms::{self, ARMED};
 use crate::book::Book;
 use crate::fx::{Cue, Pair};
 use crate::spar::trap::{End, TRAPS};
 use crate::spar::{
     AIR_PUNCH, AIR_TIME, CAST, Finisher, GRAB, LOW_KICK, LUNGE, Motion, Player, ROUNDHOUSE, SPIN, STEPS, STRIKES,
-    Special,
+    Special, TAKES,
 };
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use kumite_assets::console::formats::gltf_model::{self as gltf, Channel, Clip, ModelData, Track};
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::ops::Range;
 
 #[derive(Deserialize)]
 struct Index {
@@ -21,10 +23,10 @@ struct Animation {
     name: String,
 }
 
-fn groups(bytes: &[u8]) -> Option<[Vec<String>; 3]> {
+fn groups(bytes: &[u8]) -> Option<[Vec<String>; 4]> {
     let len = u32::from_le_bytes(bytes.get(12..16)?.try_into().ok()?) as usize;
     let list: Index = serde_json::from_slice(bytes.get(20..20 + len)?).ok()?;
-    let mut styles = [vec![], vec![], vec![]];
+    let mut styles = [const { vec![] }; 4];
     let mut count = 0;
     for a in list.animations {
         if a.name.starts_with("STANCE__") {
@@ -69,6 +71,20 @@ const COMMON: &[&str] = &[
     "GENERIC_THROW_REACH",
     "THROWER",
     "THROWEE",
+];
+
+/// The clips that take a weapon off the ground.
+const PICK: &str = "SHARED_WEAPON_GRAB_";
+const PICKS: [&str; arms::CLIPS] = [
+    "SHARED_WEAPON_GRAB_1",
+    "SHARED_WEAPON_GRAB_2",
+    "SHARED_WEAPON_GRAB_3",
+    "SHARED_WEAPON_GRAB_4",
+    "SHARED_WEAPON_GRAB_5",
+    "SHARED_WEAPON_GRAB_6",
+    "SHARED_WEAPON_GRAB_7",
+    "SHARED_WEAPON_GRAB_8",
+    "SHARED_WEAPON_GRAB_9",
 ];
 
 /// The clip of a fall, by where the blow landed.
@@ -415,7 +431,7 @@ pub fn starts_pair(name: &str, key: &str) -> bool {
 }
 
 /// The disc ends every clip on its first pose, for those that go round. The others stay in their last one.
-fn settle(model: &mut ModelData) {
+pub fn settle(model: &mut ModelData) {
     // The converter took a clip's frames for thirtieths of a second. The fall of a body in them says sixtieths.
     for clip in model.clips.values_mut() {
         clip.duration *= 0.5;
@@ -464,6 +480,7 @@ pub fn prepare(bytes: &[u8], model: &mut ModelData, common: &ModelData, book: Bo
         if let Some((tag, _)) = name.split_once("__")
             && (COMMON.contains(&tag)
                 || name.ends_with(FALLING)
+                || tag.starts_with("WEAPON_GRAB_")
                 || tag.starts_with("GETUP_BACK_")
                 || tag.starts_with("GETUP_FRONT_"))
         {
@@ -475,7 +492,7 @@ pub fn prepare(bytes: &[u8], model: &mut ModelData, common: &ModelData, book: Bo
     for (i, &n) in model.joints.iter().enumerate() {
         moves.joint[n] = Some(i);
     }
-    moves.measure(model, &[]);
+    moves.measure(model, &[], 0..2);
     let mut list: Vec<String> = model.clips.keys().cloned().collect();
     list.sort();
     if let Some(name) = victory(&list, false) {
@@ -551,8 +568,8 @@ const TURN: f32 = 1.2;
 
 pub struct Moves {
     pub book: Book,
-    peak: [[f32; 16]; 3],
-    groups: [Vec<String>; 3],
+    peak: [[f32; 16]; 4],
+    groups: [Vec<String>; 4],
     joint: Vec<Option<usize>>,
     rises: HashMap<&'static str, String>,
     neck: Option<Neck>,
@@ -566,7 +583,7 @@ impl Default for Moves {
     fn default() -> Self {
         Self {
             book: Book::default(),
-            peak: [[0.; 16]; 3],
+            peak: [[0.; 16]; 4],
             groups: Default::default(),
             joint: vec![],
             rises: HashMap::new(),
@@ -584,7 +601,7 @@ impl Moves {
     // The GLBs contain poses, but no contact markers. Measure the first
     // extension of the fists or toes relative to the animated pelvis. This
     // keeps a style's attack timing, reach and hit pose tied to the same clip.
-    pub fn measure(&mut self, model: &ModelData, grips: &[crate::grip::Grip]) {
+    pub fn measure(&mut self, model: &ModelData, grips: &[crate::grip::Grip], styles: Range<usize>) {
         let mut list: Vec<_> = model.clips.keys().cloned().collect();
         list.sort();
         if list.is_empty() {
@@ -594,7 +611,7 @@ impl Moves {
         let Some(root) = node("bone_1000") else { return };
         let hands = [node("bone_101c"), node("bone_101d")];
         let feet = [node("bone_100a"), node("bone_100b")];
-        for style in if grips.is_empty() { 0..2 } else { 2..3 } {
+        for style in styles {
             for (i, base) in STRIKES.into_iter().enumerate() {
                 if matches!(i, 6 | 7 | CAST | GRAB | AIR_PUNCH) {
                     continue;
@@ -604,7 +621,7 @@ impl Moves {
                     continue;
                 }
                 let clip = &model.clips[name];
-                let armed = style == 2 && !name.contains("KICK");
+                let armed = style >= 2 && !name.contains("KICK");
                 let kick = !armed && matches!(i, 2 | 5 | ROUNDHOUSE | LOW_KICK | SPIN);
                 let limbs = if kick { feet } else { hands };
                 let mut best = (0., 0.);
@@ -675,6 +692,27 @@ impl Moves {
         }
     }
 
+    /// The clips of a weapon from the ground, and how their strikes reach with it.
+    pub fn arm(&mut self, model: &mut ModelData, clips: &ModelData, grip: &crate::grip::Grip) {
+        for (name, clip) in &clips.clips {
+            adopt(model, name, clip, &clips.nodes);
+        }
+        self.groups[ARMED] = clips.clips.keys().cloned().collect();
+        self.groups[ARMED].sort();
+        self.measure(model, &[*grip], ARMED..ARMED + 1);
+        let hand = model.joints.iter().copied().find(|&n| number(model, n) == Some(25));
+        self.book.picks = (1..=arms::CLIPS)
+            .filter_map(|n| {
+                let clip = model.clips.get(&format!("{PICK}{n}"))?;
+                let hips = model.joints[0];
+                let from = gltf::pose_globals(model, Some(clip), 0., false)[hips].w_axis;
+                let pose = gltf::pose_globals(model, Some(clip), TAKES as f32 / 60., false);
+                let at = pose[hand?].w_axis;
+                Some([from, pose[hips].w_axis].map(|p| Vec2::new(at.z - p.z, at.x - p.x)))
+            })
+            .collect();
+    }
+
     pub fn weapon_ready(&self) -> bool {
         self.groups[2].iter().any(|name| name.starts_with("ATTACK"))
     }
@@ -704,11 +742,12 @@ impl Moves {
             Motion::Thrown => "SHARED_THROWEE",
             Motion::Dash(-1) => "SHARED_DASH_BACK",
             Motion::Dash(_) => "SHARED_DASH_FORWARD_1",
-            Motion::Guard if style == 2 => "WEAPON_BLOCK_LOOP__",
-            Motion::LowGuard if style == 2 => "WEAPON_DUCK_BLOCK_LOOP__",
+            Motion::Guard if style >= 2 => "WEAPON_BLOCK_LOOP__",
+            Motion::LowGuard if style >= 2 => "WEAPON_DUCK_BLOCK_LOOP__",
             Motion::Guard => "SHARED_BLOCK_A_LOOP",
             Motion::LowGuard => "SHARED_DUCK_BLOCK_LOOP",
             Motion::Crouch => "DUCK_STANCE__",
+            Motion::Pick => "SHARED_WEAPON_GRAB_9",
             Motion::Jump => "JUMP_UP__",
             Motion::Hit => "SHARED_FACE1A",
             Motion::BodyHit => "SHARED_GUT1A",
@@ -720,11 +759,11 @@ impl Moves {
             Motion::Breaker => "SHARED_COMBO_BREAKER",
             Motion::Win => "VICTORY_INTO__",
             Motion::Victory => "VICTORY_LOOP__",
-            Motion::Strike(0) if style == 2 => "ATTACK1__",
-            Motion::Strike(1) if style == 2 => "ATTACK2__",
-            Motion::Strike(9) if style == 2 => "ATTACK3__",
-            Motion::Strike(LUNGE) if style == 2 => "ATTACK4__",
-            Motion::Strike(SPIN) if style == 2 => "ATTACK5__",
+            Motion::Strike(0) if style >= 2 => "ATTACK1__",
+            Motion::Strike(1) if style >= 2 => "ATTACK2__",
+            Motion::Strike(9) if style >= 2 => "ATTACK3__",
+            Motion::Strike(LUNGE) if style >= 2 => "ATTACK4__",
+            Motion::Strike(SPIN) if style >= 2 => "ATTACK5__",
             Motion::Strike(i) => match i {
                 0 => attack("PUNCH", 0).unwrap_or("ATTACK1__"),
                 1 => attack("PUNCH", 1).unwrap_or("ATTACK2__"),
@@ -790,6 +829,7 @@ impl Moves {
             (Motion::BodyHit, 2) => "SHARED_GUT2A",
             (Motion::BodyHit, 3) => "SHARED_HEAD1A",
             (Motion::Fall | Motion::Launch | Motion::Plunge | Motion::Crash, n) => fall(motion, n),
+            (Motion::Pick, n) => PICKS[n % arms::CLIPS],
             (Motion::Jump, 1) => "SHARED_FLIP_FORWARD",
             (Motion::Jump, 2) => "SHARED_FLIP_BACKWARD",
             (Motion::Rise, n) => self.rises.get(fall(p.previous.0, n)).map_or("", String::as_str),

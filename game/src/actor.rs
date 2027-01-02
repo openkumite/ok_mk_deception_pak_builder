@@ -1,4 +1,5 @@
 //! How a fighter of a round stands in the world, and where the things are that they throw and hold.
+use crate::arms::ARMED;
 use crate::book::Book;
 use crate::moves::Moves;
 use crate::ring::{self, world};
@@ -79,8 +80,16 @@ impl Actor {
 
     /// Whether the weapons of their third style are in the hands.
     pub fn armed(&self) -> bool {
-        self.player.style == 2
-            && !self.player.motion.paired()
+        self.player.style == 2 && self.holds()
+    }
+
+    /// Whether one from the ground is.
+    pub fn found(&self) -> bool {
+        self.player.style == ARMED && self.holds()
+    }
+
+    fn holds(&self) -> bool {
+        !self.player.motion.paired()
             && !matches!(self.player.motion, Motion::Strike(RUSH | CAST | GRAB) | Motion::Win | Motion::Victory)
     }
 

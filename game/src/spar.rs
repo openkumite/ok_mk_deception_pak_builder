@@ -1,5 +1,6 @@
 //! Local combat simulation. Distances in millimetres, time in sixtieths of a second.
 //! A strike's contact is decided for both players before either reaction is applied.
+use crate::arms::{self, ARMED};
 use crate::book::{self, Book, Push, SWITCH};
 use crate::ground::{self, Ground, Level};
 use crate::ring::{self, Camera};
@@ -23,6 +24,8 @@ pub enum Motion {
     Guard,
     LowGuard,
     Crouch,
+    /// Takes a weapon off the ground. The reaction is which clip.
+    Pick,
     Jump,
     Strike(usize),
     Hit,
@@ -338,6 +341,9 @@ pub const AIR_TIME: u32 = 40;
 /// ... and until they stand again.
 const LANDED: u32 = AIR_TIME + 20;
 const FALL_TIME: u32 = 70;
+/// When the hand has the weapon that it takes off the ground, and when they stand again.
+pub const TAKES: u32 = 15;
+const PICKED: u32 = 30;
 
 #[derive(Clone, Copy)]
 pub struct Player {
@@ -395,6 +401,10 @@ pub struct Player {
     air_speed: i32,
     /// How far above the floor they are in a fall between levels, or below it, in metres.
     pub drop: f32,
+    /// From here to the weapon on the ground, if it can be taken.
+    offer: Option<Vec2>,
+    /// The step they take for it, in a tick.
+    reach: Vec2,
     cancel: bool,
     stun: u32,
     last_hit: u32,
@@ -446,6 +456,8 @@ impl Player {
             speed: 0,
             air_speed: 0,
             drop: 0.,
+            offer: None,
+            reach: Vec2::ZERO,
             cancel: false,
             stun: 0,
             last_hit: 0,
@@ -465,6 +477,29 @@ impl Player {
     pub fn height(&self) -> f32 {
         let t = self.air as f32 / AIR_TIME as f32;
         2.24 * t * (1. - t)
+    }
+
+    /// The weapon from the ground goes back to where it lay.
+    fn disarm(&mut self) {
+        if self.style == ARMED {
+            self.style = 0;
+        }
+    }
+
+    /// Bends down for a weapon that lies so far away, with the clip that goes there.
+    fn pick(&mut self, way: Vec2, facing: i32, book: &Book) {
+        // The clips are of somebody who faces up the screen; the mirrored ones turn the other way.
+        let ahead = self.axis * facing as f32;
+        let left = -ahead.perp() * if self.mirror { -1. } else { 1. };
+        let to = Vec2::new(way.dot(ahead), way.dot(left)) / 1000.;
+        let off = |hands: &[Vec2; 2]| hands[0].normalize_or_zero().dot(to.normalize_or(Vec2::X));
+        let clips = book.picks.iter().enumerate().filter(|(n, _)| *n != arms::UNUSED);
+        let Some((clip, [_, hand])) = clips.max_by(|a, b| off(a.1).total_cmp(&off(b.1))) else { return };
+        let rest = to - *hand;
+        self.set(Motion::Pick);
+        self.reaction = clip;
+        self.reach = (ahead * rest.x + left * rest.y) * 1000. / TAKES as f32;
+        self.cue = Some(Cue::Swing(false));
     }
 
     pub fn camera_lift(&self) -> f32 {
@@ -671,7 +706,8 @@ impl Player {
         } else if change && self.free() {
             self.previous = (self.motion, self.frame, self.style);
             self.frame = 0;
-            self.style = (self.style + 1) % self.style_count;
+            // (one from the ground comes after all of their own)
+            self.style = if self.style == ARMED { 0 } else { (self.style + 1) % self.style_count };
             self.cue = Some(Cue::Swing(false));
         }
     }
@@ -744,6 +780,17 @@ impl Player {
                 return None;
             }
             Motion::Fatal | Motion::Doomed | Motion::Plunge | Motion::Crash => return None,
+            Motion::Pick if self.frame < PICKED => {
+                if self.frame <= TAKES {
+                    self.pos += self.reach;
+                }
+                // (somebody else may have been quicker)
+                if self.frame == TAKES && self.offer.is_some() {
+                    self.style = ARMED;
+                    self.cue = Some(Cue::Weapon);
+                }
+                return None;
+            }
             Motion::Rise if self.frame < 34 => return None,
             Motion::Breaker if self.frame < 28 => return None,
             Motion::Strike(i) => {
@@ -806,6 +853,13 @@ impl Player {
             if i == JAB && self.combo == 1 && self.combo_time > 50 {
                 i = CROSS;
             }
+            if i == GRAB
+                && let Some(way) = self.offer.filter(|_| !book.picks.is_empty())
+            {
+                self.queue = [None; 6];
+                self.pick(way, facing, book);
+                return None;
+            }
             if let Some(push) = i.checked_sub(PUSH) {
                 if push == SWITCH && after.is_none() {
                     self.queue = [None; 6];
@@ -827,7 +881,7 @@ impl Player {
             self.linked = hit && after.is_some();
             if let Some(step) = i.checked_sub(STEPS).and_then(|i| book.steps.get(i)) {
                 self.strike = step.strike;
-                self.style = step.style.min(self.style_count - 1);
+                self.style = if step.style == ARMED { ARMED } else { step.style.min(self.style_count - 1) };
             } else if matches!(i, RUSH | CAST) {
                 self.strike = book.special(self.style, self.special);
             } else {
@@ -841,7 +895,7 @@ impl Player {
                 self.queue = [None; 6];
             }
             if i != CAST {
-                self.cue = Some(if self.style == 2 {
+                self.cue = Some(if self.style >= 2 {
                     Cue::Weapon
                 } else {
                     Cue::Swing(matches!(i, KICK | LOW_KICK | HEAVY | SWEEP | ROUNDHOUSE))
@@ -992,8 +1046,23 @@ impl Round {
             let right = if crowd { i % 2 == 1 } else { p.side < 0 };
             p.pos = axis * (if right { 0.5 } else { -0.5 } * apart) + axis.perp() * deep;
             (p.kept, p.axis, p.drop) = (p.pos, axis, 0.);
+            p.disarm();
         }
         self.camera = Camera::along(axis);
+    }
+
+    /// Who has the weapon that lay on the ground.
+    pub fn armed(&self) -> Option<usize> {
+        self.players.iter().position(|p| p.style == ARMED)
+    }
+
+    /// Tells everybody near enough of the weapon on the ground.
+    fn offer(&mut self) {
+        let lies = self.ground.arm.filter(|a| a.level == self.level && self.armed().is_none());
+        let lies = lies.filter(|a| !a.behind || self.floor().shattered());
+        for p in &mut self.players {
+            p.offer = lies.map(|a| a.at - p.pos).filter(|way| way.length() < arms::NEAR);
+        }
     }
 
     pub fn floor(&self) -> &Level {
@@ -1055,7 +1124,7 @@ impl Round {
             return 0;
         }
         let desired = [0, 2, 1][((n + 65) / 255 % 3) as usize] % a.style_count;
-        if a.free() && a.style != desired && n.is_multiple_of(9) {
+        if a.free() && a.style != ARMED && a.style != desired && n.is_multiple_of(9) {
             return TAG;
         }
         if a.air > 0 {
@@ -1064,7 +1133,7 @@ impl Round {
         if n % 330 > 271 {
             return LEFT;
         }
-        if a.style == 2 && (1270..=1830).contains(&gap) {
+        if a.style >= 2 && (1270..=1830).contains(&gap) {
             return if n.is_multiple_of(9) { RIGHT | 2 } else { 0 };
         }
         if gap > 1200 && a.cooldown == 0 {
@@ -1137,9 +1206,13 @@ impl Round {
         }
         if b.free() && phase > 175 && phase.is_multiple_of(10) {
             let desired = [0, 1, 2][((phase + 95) / 317 % 3) as usize] % b.style_count;
-            if b.style != desired {
+            if b.style != desired && b.style != ARMED {
                 return TAG;
             }
+        }
+        // A weapon is worth a moment, if the other is not upon them.
+        if b.free() && b.offer.is_some() && gap > 1300 && choice % 3 <= skill as u32 && turn.is_multiple_of(3) {
+            return if b.held & SHOULDERS[2] == 0 { SHOULDERS[2] } else { 0 };
         }
         if a.down() {
             return if gap > 2020 { LEFT } else { 0 };
@@ -1189,7 +1262,7 @@ impl Round {
             }
             return [1, 2, 4, DOWN | 8, THROW, 2, DOWN | 2, 1, 8, 2, DOWN | 1, 4, 1][choice as usize];
         }
-        let range = if b.style == 2 { 1380 } else { 1060 };
+        let range = if b.style >= 2 { 1380 } else { 1060 };
         if gap > range { LEFT } else { 0 }
     }
 
@@ -1214,7 +1287,7 @@ impl Round {
         let delta = target.pos - source.pos;
         let lateral = delta.perp_dot(source.axis).abs();
         let width = match attack {
-            HEAVY | LUNGE | CROSS if source.style == 2 => 660.,
+            HEAVY | LUNGE | CROSS if source.style >= 2 => 660.,
             SWEEP | SPIN | ROUNDHOUSE => 790.,
             KICK | AIR | HEAVY => 425.,
             GRAB => 245.,
@@ -1404,7 +1477,7 @@ impl Round {
         if own || matches!(attack, CAST | RUSH) {
             return base;
         }
-        let exposed = u8::from(style == 2 && attack != GRAB);
+        let exposed = u8::from(style >= 2 && attack != GRAB);
         (base + exposed).saturating_sub(combo.saturating_mul(2)).max(3)
     }
 
@@ -1679,6 +1752,7 @@ impl Round {
             }
         }
         let gaps: Vec<i32> = (0..self.players.len()).map(|i| self.gap(i)).collect();
+        self.offer();
         let mut attacks: Vec<Option<usize>> = vec![];
         for ((p, gap), book) in self.players.iter_mut().zip(gaps).zip(&self.books) {
             attacks.push(p.advance(p.side, gap, book));
@@ -1886,6 +1960,7 @@ impl Spar {
             for (p, q) in self.round.players.iter_mut().zip(&old) {
                 p.breakers = q.breakers;
                 p.style = q.style;
+                p.disarm();
             }
         }
         self.intro = if self.mode == Mode::Practice { 0 } else { INTRO };
@@ -2170,6 +2245,34 @@ mod tests {
 
     pub fn start() -> Input {
         Input { keys: vec![(0, Key::Start)], ..Default::default() }
+    }
+
+    #[test]
+    fn a_weapon_is_taken_off_the_ground_and_goes_back() {
+        let mut r = duel(3000);
+        let picks = (0..arms::CLIPS).map(|n| [Vec2::from_angle(n as f32 * 0.7) * 0.5; 2]).collect();
+        r.books[0] = Arc::new(Book { picks, ..Book::default() });
+        let lies = ground::Lies { level: 0, at: Vec2::new(-700., 300.), behind: false };
+        Arc::make_mut(&mut r.ground).arm = Some(lies);
+        wait(&mut r, 1, [SHOULDERS[2], 0]);
+        assert_eq!((r.players[0].motion, r.armed()), (Motion::Pick, None));
+        wait(&mut r, TAKES as usize, [0, 0]);
+        // The hand is where it lies.
+        let [_, hand] = r.books[0].picks[r.players[0].reaction];
+        let p = r.players[0];
+        let at = p.pos + (p.axis * hand.x - p.axis.perp() * hand.y) * 1000.;
+        assert!(at.distance(lies.at) < 120., "{at}");
+        assert_eq!(r.armed(), Some(0));
+        // Nobody else can have it now, and another style lets it go.
+        wait(&mut r, 40, [0, 0]);
+        assert!(r.players.iter().all(|p| p.offer.is_none()));
+        wait(&mut r, 1, [TAG, 0]);
+        assert_eq!((r.armed(), r.players[0].style), (None, 0));
+        // Too far away it is the grip for a throw.
+        Arc::make_mut(&mut r.ground).arm = Some(ground::Lies { at: Vec2::new(0., 4000.), ..lies });
+        wait(&mut r, 1, [0, 0]);
+        wait(&mut r, 1, [SHOULDERS[2], 0]);
+        assert_eq!(r.players[0].motion, Motion::Strike(GRAB));
     }
 
     #[test]

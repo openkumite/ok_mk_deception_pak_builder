@@ -1,5 +1,6 @@
 //! Upload one selection at a time. Static scenery stays on the GPU. Animated meshes update only their vertices.
 use crate::actor::{self, Actor};
+use crate::arms::{self, Rack};
 use crate::body::{self, Body};
 use crate::grip::Grip;
 use crate::ground::{self, Ground, Lights, Told};
@@ -88,6 +89,8 @@ struct Animated {
     weapons: Vec<Held>,
     /// How many of them they fight with.
     used: usize,
+    /// How they hold the arena's weapon.
+    found: Option<Grip>,
     projectile: Option<Rigid>,
     freeze: Option<Rigid>,
     /// What Bo' Rai Cho drinks from.
@@ -417,6 +420,9 @@ pub struct View {
     swarm: Option<(Swarm, u32, Vec<Vertex>)>,
     /// How far the wheels of the grinder have turned.
     wheels: f32,
+    /// The weapon in somebody's hand, and the meshes of what lies there without them.
+    arm: Option<Rigid>,
+    lying: Vec<u32>,
     /// Something of glass that broke.
     smashed: Option<extras::Broken>,
     /// The pictures of what burns, by the file of its frames.
@@ -481,6 +487,8 @@ impl View {
             broken: None,
             swarm: None,
             wheels: 0.,
+            arm: None,
+            lying: vec![],
             smashed: None,
             arena: String::new(),
             lights: vec![],
@@ -493,7 +501,9 @@ impl View {
             let told: Option<Told> = all.and_then(|mut a: HashMap<String, Told>| a.remove(id));
             // A pak without the file has the old ring.
             view.floors = if let Some(told) = told {
-                view.ground = Arc::new(Ground::new(id, &told));
+                let mut ground = Ground::new(id, &told);
+                arms::lay(id, &mut ground);
+                view.ground = Arc::new(ground);
                 view.arena = id.into();
                 let places: Vec<_> = view.ground.levels.iter().map(|l| l.origin).collect();
                 view.lights = told.lights;
@@ -542,10 +552,12 @@ impl View {
         // The clips of the finishing moves are with one more model, on the same bones.
         let mut deaths = shelf.clips("fatalityanims")?;
         moves::finishers(&mut deaths, &shelf.common);
+        let rack = Rack::open(&shelf, &arena.name)?;
         let Shelf { files, books, .. } = &shelf;
         for fighter in fighters {
             let Kit { mut model, mut moves, weapons: own, used, projectile, freeze, drink } =
                 shelf.fighter(&fighter.name)?;
+            let found = rack.as_ref().and_then(|r| r.teach(&mut model, &mut moves));
             let mut weapons = Vec::new();
             for (grip, weapon) in own {
                 if let Some(mesh) = view.add(weapon, &mut Vec3::default(), &mut Vec3::default(), false, true)? {
@@ -643,7 +655,11 @@ impl View {
             actor.stuck = vec![None; weapons.len()];
             actor.weapons = weapons;
             actor.used = used;
+            actor.found = found;
             actor.body = body;
+        }
+        if let Some(rack) = rack {
+            view.arm = view.add(rack.model, &mut Vec3::default(), &mut Vec3::default(), false, true)?;
         }
         let mut owners: Vec<_> =
             fighters.iter().enumerate().map(|(i, f)| (i, f.name.trim_end_matches("_alt"))).collect();
@@ -801,13 +817,14 @@ impl View {
             let glass = object.is_some_and(|n| extras::glass(&self.arena, n));
             let flies = object.filter(|n| extras::flies(&self.arena, *n));
             let start = self.meshes.len() as u32;
+            let lies = object.is_some_and(|n| arms::lies(&self.arena, n));
             let clear = p.texture.and_then(|i| model.images.get(i)).is_some_and(|t| stage::clear(&t.rgba));
             if ring
                 && !rigid
                 && !moving
                 && surface == Surface::Scenery
                 && does.is_empty()
-                && !(changes || clear || beetles)
+                && !(changes || clear || beetles || lies)
                 && stage::solid(tex)
                 && stage::stands(vertices, &self.ground.levels)
             {
@@ -847,6 +864,7 @@ impl View {
             ensure!(scene::mesh(id, material, surface, moves, vertices, &local), "Mesh rejected");
             self.meshes.push(id);
             self.walls.extend(wall.map(|n| (id, n)));
+            self.lying.extend(lies.then_some(id));
             if let Some(storm) = storm {
                 storm.push((id, vertices.to_vec()));
             }
@@ -908,6 +926,7 @@ impl View {
                 moves: Moves::default(),
                 weapons: vec![],
                 used: 0,
+                found: None,
                 projectile: None,
                 freeze: None,
                 drink: None,
@@ -1076,7 +1095,9 @@ impl View {
             game.round.books[i] = Arc::new(actor.moves.book.clone());
             game.fatal[i] = actor.moves.finish;
             game.round.players[i].style_count = if actor.weapons.is_empty() { 2 } else { 3 };
-            game.round.players[i].style %= game.round.players[i].style_count;
+            if game.round.players[i].style != arms::ARMED {
+                game.round.players[i].style %= game.round.players[i].style_count;
+            }
         }
     }
 
@@ -1607,6 +1628,21 @@ impl View {
         let ahead = (self.center - eye).normalize_or(Vec3::NEG_Z);
         for stands in self.extras.iter().filter(|s| s.reach(origin, eye, ahead).is_some_and(|d| d < scene.clip[0])) {
             gone.extend(stands.parts.iter().map(|p| p.0));
+        }
+        let holder = spar.and_then(|game| game.round.armed());
+        if holder.is_some() {
+            gone.extend(&self.lying);
+        }
+        if let Some(mesh) = &mut self.arm {
+            let hand = holder.zip(spar).filter(|(i, game)| Actor::of(game, *i).found()).and_then(|(i, _)| {
+                let actor = self.animated.get(i)?;
+                let grip = actor.found?;
+                Some(actor.world.get(grip.joint)? * actor.model.inverse_bind[grip.joint].inverse() * grip.mount)
+            });
+            match hand {
+                Some(place) => mesh.place(place),
+                None => gone.extend(mesh.parts.iter().map(|p| p.id)),
+            }
         }
         let gone: HashSet<u32> = gone.into_iter().collect();
         scene.meshes.retain(|id| !gone.contains(id));
