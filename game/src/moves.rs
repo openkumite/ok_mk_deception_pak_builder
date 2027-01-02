@@ -2,6 +2,7 @@
 //! indexes clips by name, which loses the distinction between martial arts.
 use crate::book::Book;
 use crate::fx::{Cue, Pair};
+use crate::spar::trap::{End, TRAPS};
 use crate::spar::{
     AIR_PUNCH, AIR_TIME, CAST, Finisher, GRAB, LOW_KICK, LUNGE, Motion, Player, ROUNDHOUSE, SPIN, STEPS, STRIKES,
     Special,
@@ -72,6 +73,8 @@ const COMMON: &[&str] = &[
 fn fall(motion: Motion, reaction: usize) -> &'static str {
     match (motion, reaction) {
         (Motion::Thrown, _) => "SHARED_THROWEE",
+        (Motion::Plunge, n) => TRAPS.get(n).map_or("", |t| t.falls),
+        (Motion::Crash, n) => TRAPS.get(n).map_or("", |t| t.lands.unwrap_or(t.falls)),
         (Motion::Launch, 1) => "SHARED_BIGREACT25",
         (Motion::Launch, _) => "SHARED_BIGREACT7",
         (_, 1) => "SHARED_FOOT3A",
@@ -234,6 +237,20 @@ pub fn pace(rates: &[(f32, f32)], frame: f32) -> f32 {
         (from, rate) = (at, next);
     }
     tick + (frame - from) / rate
+}
+
+/// How the names end of the clips that stages have for falls.
+const FALLING: &str = "__FALLING";
+
+/// Puts the clips of falls beside those that all fighters share.
+pub fn falling(common: &mut ModelData, falls: &HashMap<String, Pair>) {
+    for (name, whole) in falls.iter().filter(|f| !f.1.place.is_empty()) {
+        let mut clip = alone(common, whole);
+        // (`settle` takes the converter's times, which are twice as long)
+        clip.duration *= 2.;
+        clip.channels.iter_mut().flat_map(|ch| &mut ch.times).for_each(|t| *t *= 2.);
+        common.clips.insert(format!("{name}{FALLING}"), clip);
+    }
 }
 
 /// A clip as the disc has it, on the bones of a model.
@@ -443,7 +460,10 @@ pub fn prepare(bytes: &[u8], model: &mut ModelData, common: &ModelData, book: Bo
     let mut moves = Moves { groups: groups(bytes).unwrap_or_default(), book, ..Moves::default() };
     for (name, clip) in &common.clips {
         if let Some((tag, _)) = name.split_once("__")
-            && (COMMON.contains(&tag) || tag.starts_with("GETUP_BACK_") || tag.starts_with("GETUP_FRONT_"))
+            && (COMMON.contains(&tag)
+                || name.ends_with(FALLING)
+                || tag.starts_with("GETUP_BACK_")
+                || tag.starts_with("GETUP_FRONT_"))
         {
             adopt(model, &format!("SHARED_{tag}"), clip, &common.nodes);
         }
@@ -488,10 +508,14 @@ pub fn prepare(bytes: &[u8], model: &mut ModelData, common: &ModelData, book: Bo
         (Motion::Launch, 0),
         (Motion::Launch, 1),
         (Motion::Thrown, 0),
+        (Motion::Crash, TRAPS.iter().position(|t| t.end != End::Death).unwrap_or(0)),
     ] {
         let name = fall(motion, reaction);
         let Some(clip) = model.clips.get(name) else { continue };
         let mut end = shape(clip, (Player::seconds(motion)).min(clip.duration));
+        if motion == Motion::Crash {
+            end = shape(clip, clip.duration);
+        }
         if motion == Motion::Thrown {
             // Shown in the thrower's space, which faces the other way.
             end = shape(clip, clip.duration);
@@ -686,7 +710,7 @@ impl Moves {
             Motion::Jump => "JUMP_UP__",
             Motion::Hit => "SHARED_FACE1A",
             Motion::BodyHit => "SHARED_GUT1A",
-            Motion::Fall | Motion::Launch => fall(motion, 0),
+            Motion::Fall | Motion::Launch | Motion::Plunge | Motion::Crash => fall(motion, 0),
             Motion::Rise => "SHARED_GETUP_BACK_6",
             Motion::Fatal => FATAL,
             Motion::Doomed => DOOMED,
@@ -763,7 +787,7 @@ impl Moves {
             (Motion::BodyHit, 1) => "SHARED_FOOTHIT1A",
             (Motion::BodyHit, 2) => "SHARED_GUT2A",
             (Motion::BodyHit, 3) => "SHARED_HEAD1A",
-            (Motion::Fall | Motion::Launch, n) => fall(motion, n),
+            (Motion::Fall | Motion::Launch | Motion::Plunge | Motion::Crash, n) => fall(motion, n),
             (Motion::Jump, 1) => "SHARED_FLIP_FORWARD",
             (Motion::Jump, 2) => "SHARED_FLIP_BACKWARD",
             (Motion::Rise, n) => self.rises.get(fall(p.previous.0, n)).map_or("", String::as_str),
@@ -777,7 +801,7 @@ impl Moves {
         if matches!(motion, Motion::Hit | Motion::BodyHit | Motion::Fall | Motion::Launch) {
             t = (frame as f32 / 60.).min(dur);
         }
-        if matches!(motion, Motion::Fatal | Motion::Doomed) {
+        if matches!(motion, Motion::Fatal | Motion::Doomed | Motion::Crash) {
             t = (frame as f32 / 60.).min(dur);
         }
         if motion == Motion::Win {

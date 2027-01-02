@@ -9,6 +9,7 @@ use kumite_sdk::{self as sdk, Input, Key, button::*};
 use std::sync::Arc;
 
 pub mod guest;
+pub mod trap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Motion {
@@ -37,6 +38,9 @@ pub enum Motion {
     /// The finishing move, and the one who suffers it.
     Fatal,
     Doomed,
+    /// Over an edge of the arena, and come down. The reaction is which of the `TRAPS` it is.
+    Plunge,
+    Crash,
 }
 
 impl Motion {
@@ -52,7 +56,7 @@ impl Motion {
     /// With their eyes on the foe.
     pub fn ready(self) -> bool {
         !matches!(self, Self::Hit | Self::BodyHit | Self::Fall | Self::Launch | Self::Rise | Self::Frozen)
-            && !matches!(self, Self::Stagger | Self::Win | Self::Victory)
+            && !matches!(self, Self::Stagger | Self::Win | Self::Victory | Self::Plunge | Self::Crash)
             && !self.paired()
     }
 }
@@ -389,6 +393,8 @@ pub struct Player {
     buffer: Option<(usize, u8)>,
     pub speed: i32,
     air_speed: i32,
+    /// How far above the floor they are in a fall between levels, or below it, in metres.
+    pub drop: f32,
     cancel: bool,
     stun: u32,
     last_hit: u32,
@@ -439,6 +445,7 @@ impl Player {
             buffer: None,
             speed: 0,
             air_speed: 0,
+            drop: 0.,
             cancel: false,
             stun: 0,
             last_hit: 0,
@@ -494,6 +501,7 @@ impl Player {
             || self.motion == Motion::Strike(RUSH)
                 && matches!(self.special, Special::Blink(_))
                 && (7..13).contains(&self.frame)
+            || self.motion == Motion::Crash && trap::TRAPS.get(self.reaction).is_none_or(|t| t.lands.is_none())
     }
 
     /// Behind the ice that freezes whoever strikes it.
@@ -510,7 +518,7 @@ impl Player {
 
     /// Out of the round: lying, or about to.
     pub fn beaten(&self) -> bool {
-        self.hp == 0 && matches!(self.motion, Motion::Fall | Motion::Launch)
+        self.hp == 0 && matches!(self.motion, Motion::Fall | Motion::Launch | Motion::Plunge | Motion::Crash)
     }
 
     /// How long the falls take.
@@ -529,6 +537,8 @@ impl Player {
                 | Motion::Thrown
                 | Motion::Fatal
                 | Motion::Doomed
+                | Motion::Plunge
+                | Motion::Crash
         )
     }
     pub fn hurt(&self) -> bool {
@@ -542,7 +552,7 @@ impl Player {
     fn input(&mut self, pad: u16, facing: i32, book: &Book) {
         let pressed = pad & !self.held;
         self.held = pad;
-        if matches!(self.motion, Motion::Throw | Motion::Thrown | Motion::Fatal | Motion::Doomed) {
+        if self.motion.paired() || matches!(self.motion, Motion::Plunge | Motion::Crash) {
             return;
         }
         let (forward, back) = if facing > 0 { (RIGHT, LEFT) } else { (LEFT, RIGHT) };
@@ -733,7 +743,7 @@ impl Player {
                 }
                 return None;
             }
-            Motion::Fatal | Motion::Doomed => return None,
+            Motion::Fatal | Motion::Doomed | Motion::Plunge | Motion::Crash => return None,
             Motion::Rise if self.frame < 34 => return None,
             Motion::Breaker if self.frame < 28 => return None,
             Motion::Strike(i) => {
@@ -911,6 +921,8 @@ pub struct Round {
     pub ground: Arc<Ground>,
     /// The level of it they are on.
     pub level: usize,
+    /// Somebody falls out of it.
+    pub plunge: Option<trap::Plunge>,
 }
 
 fn to_body(class: usize) -> bool {
@@ -952,6 +964,7 @@ impl Round {
             pattern: 0,
             ground: Arc::default(),
             level: 0,
+            plunge: None,
             players,
         };
         round.settle(Arc::default());
@@ -960,17 +973,23 @@ impl Round {
 
     /// Puts everybody where a fight begins on this ground.
     pub fn settle(&mut self, ground: Arc<Ground>) {
-        (self.ground, self.level) = (ground, 0);
-        let Level { axis, apart, .. } = *self.floor();
-        let crowd = self.players.len() > 2;
-        for (i, p) in self.players.iter_mut().enumerate() {
-            let deep = if crowd { [-1., -1., 1., 1.][i % 4] * 900. } else { 0. };
-            p.pos = axis * (if i % 2 == 1 { 0.5 } else { -0.5 } * apart) + axis.perp() * deep;
-            (p.kept, p.axis) = (p.pos, axis);
-        }
-        self.camera = Camera::along(axis);
+        (self.ground, self.level, self.plunge) = (ground, 0, None);
+        self.line_up();
         self.choose_foes();
         self.separate();
+    }
+
+    /// Everybody stands where a fight begins on this level, each on the side they had.
+    fn line_up(&mut self) {
+        let Level { axis, apart, .. } = *self.floor();
+        let crowd = self.players.len() > 2;
+        for (i, p) in self.players.iter_mut().enumerate().filter(|(_, p)| p.motion != Motion::Crash || p.hp > 0) {
+            let deep = if crowd { [-1., -1., 1., 1.][i % 4] * 900. } else { 0. };
+            let right = if crowd { i % 2 == 1 } else { p.side < 0 };
+            p.pos = axis * (if right { 0.5 } else { -0.5 } * apart) + axis.perp() * deep;
+            (p.kept, p.axis, p.drop) = (p.pos, axis, 0.);
+        }
+        self.camera = Camera::along(axis);
     }
 
     pub fn floor(&self) -> &Level {
@@ -1479,7 +1498,8 @@ impl Round {
 
     fn separate(&mut self) {
         let duel = self.players.len() == 2;
-        if duel && !self.players.iter().any(|p| p.motion.paired()) {
+        let apart = |p: &Player| p.motion.paired() || p.motion == Motion::Crash;
+        if duel && !self.players.iter().any(apart) {
             self.pair();
         } else if !duel {
             for i in 0..self.players.len() {
@@ -1495,7 +1515,7 @@ impl Round {
                 }
             }
             let level = self.floor().clone();
-            for p in &mut self.players {
+            for p in self.players.iter_mut().filter(|p| p.motion != Motion::Crash) {
                 p.pos = level.keep(p.kept, p.pos);
             }
         }
@@ -1511,7 +1531,12 @@ impl Round {
             let left = usize::from(self.players[0].side < 0);
             self.camera.follow([self.players[left].pos, self.players[1 - left].pos], lift);
         } else {
-            let seen: Vec<Vec2> = self.players.iter().filter(|p| p.hp > 0 || p.frame < 90).map(|p| p.pos).collect();
+            let seen: Vec<Vec2> = self
+                .players
+                .iter()
+                .filter(|p| p.hp > 0 || p.frame < 90 && p.motion != Motion::Crash)
+                .map(|p| p.pos)
+                .collect();
             self.camera.crowd(&seen, lift);
         }
     }
@@ -1619,6 +1644,9 @@ impl Round {
             self.stop -= 1;
             return;
         }
+        if self.plunging() {
+            return;
+        }
         self.ticks += 1;
         self.choose_foes();
         for (i, &pad) in pads.iter().enumerate().take(self.players.len()) {
@@ -1659,6 +1687,10 @@ impl Round {
             Cue::Slam.play();
         }
         self.separate();
+        self.trapped();
+        if self.plunge.is_some() {
+            return;
+        }
         let before = self.players.clone();
         let mut struck: Vec<Option<(usize, Special)>> = vec![None; before.len()];
         for (i, attack) in attacks.iter_mut().enumerate() {
@@ -1868,6 +1900,11 @@ impl Spar {
             return false;
         }
         if self.end > 0 {
+            // Who was beaten at the edge falls first.
+            if self.round.plunging() {
+                self.round.effects();
+                return false;
+            }
             self.end += 1;
             self.dark += u32::from(self.dark > 0);
             self.round.effects();
@@ -1882,7 +1919,7 @@ impl Spar {
                 p.slide();
                 if self.end == 34 {
                     p.air = 0;
-                    if matches!(p.motion, Motion::Fatal | Motion::Doomed | Motion::Throw | Motion::Thrown) {
+                    if p.motion.paired() {
                         // They stay as the finishing move left them.
                     } else if last && winner == Some(p.team) && p.hp > 0 {
                         p.set(Motion::Win);
@@ -1895,6 +1932,9 @@ impl Spar {
                 }
             }
             self.round.separate();
+            if self.end < 34 {
+                self.round.trapped();
+            }
             if self.finished() {
                 let seen = self.round.winner().and_then(|i| self.round.books.get(i));
                 let seen = seen.map_or(226., |b| b.win as f32 + b.victory.wait.max(60.));
@@ -1971,18 +2011,30 @@ impl Spar {
         self.round.step(&pads);
         if self.mode == Mode::Practice {
             for p in &mut self.round.players {
-                if p.last_hit > 100 || p.hp == 0 && p.last_hit > 45 {
+                // Nobody is beaten here, except by a deadly fall.
+                if p.motion != Motion::Crash {
+                    p.hp = p.hp.max(1);
+                }
+                if p.last_hit > 100 || p.hp == 1 && p.last_hit > 45 {
                     p.hp = 100;
                     p.trail = 100;
                     p.breakers = 3;
                 }
+            }
+            // Out of a deadly fall they are back where they began.
+            if self.round.plunge.is_none() && self.round.players.iter().any(|p| p.motion == Motion::Crash) {
+                for p in &mut self.round.players {
+                    (p.hp, p.trail, p.breakers) = (100, 100, 3);
+                    p.set(Motion::Idle);
+                }
+                self.round.settle(self.round.ground.clone());
             }
         } else if self.round.standing() == 1 && self.round.players.iter().any(|p| p.dazed()) {
             self.finish = 1;
             self.round.shots.fill(None);
             // The rest of the last combo does not count.
             self.round.players.iter_mut().for_each(|p| p.buffer = None);
-        } else if self.round.ticks >= LIMIT || self.round.standing() < 2 {
+        } else if self.round.plunge.is_none() && (self.round.ticks >= LIMIT || self.round.standing() < 2) {
             self.conclude();
         }
         false
@@ -2091,7 +2143,7 @@ impl Spar {
 mod tests {
     use super::*;
 
-    fn duel(gap: i32) -> Round {
+    pub fn duel(gap: i32) -> Round {
         let mut r = Round::new(&[Special::Spear(1), Special::Ice(8)], &[0, 1]);
         r.players[0].pos.x = -(gap as f32) * 0.5;
         r.players[1].pos.x = gap as f32 * 0.5;
@@ -2102,13 +2154,13 @@ mod tests {
         [f(&r.players[0]), f(&r.players[1])]
     }
 
-    fn wait(r: &mut Round, ticks: usize, pads: [u16; 2]) {
+    pub fn wait(r: &mut Round, ticks: usize, pads: [u16; 2]) {
         for _ in 0..ticks {
             r.step(&pads);
         }
     }
 
-    fn start() -> Input {
+    pub fn start() -> Input {
         Input { keys: vec![(0, Key::Start)], ..Default::default() }
     }
 

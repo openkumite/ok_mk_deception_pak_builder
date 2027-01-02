@@ -43,14 +43,15 @@ impl Actor {
             Motion::Crouch | Motion::LowGuard => 1.15,
             _ => 1.62,
         };
-        Self { player, front: front as f32, mirror, eyes: world(foe.pos, foe.height() + height), aside: 0. }
+        Self { player, front: front as f32, mirror, eyes: world(foe.pos, foe.height() + foe.drop + height), aside: 0. }
     }
 
     pub fn place(&self) -> Mat4 {
         let p = &self.player;
         let turned = Mat4::from_rotation_y(ring::yaw(p.axis) + self.front * FRAC_PI_2)
             * Mat4::from_scale(Vec3::new(if self.mirror { -1. } else { 1. }, 1., 1.));
-        Mat4::from_translation(world(p.pos, p.height()) + turned.transform_vector3(Vec3::X * self.aside)) * turned
+        Mat4::from_translation(world(p.pos, p.height() + p.drop) + turned.transform_vector3(Vec3::X * self.aside))
+            * turned
     }
 
     /// How much of the way the head turns to the foe.

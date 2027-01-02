@@ -100,6 +100,9 @@ pub struct Files {
     pub pairs: HashMap<String, Pair>,
     #[serde(default)]
     pub shots: HashMap<String, Shot>,
+    /// The clips of falls from one level to the next, and to death.
+    #[serde(default)]
+    pub falls: HashMap<String, Pair>,
 }
 
 /// The camera of a finishing move, in the space of the winner's clips, by its frames.

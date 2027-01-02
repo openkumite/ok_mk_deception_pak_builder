@@ -5,7 +5,7 @@
 use crate::fights::{Script, calls, script, text, word};
 use anyhow::{Context, Result};
 use ok_converter_common::io::DiscFile;
-use ok_mk_deception_converter::archive::{ANIMATION, Pak, entries};
+use ok_mk_deception_converter::archive::{ANIMATION, Archive, Pak, entries};
 use ok_pak_common::builder::Vfs;
 use serde_json::{Map, Value, json};
 
@@ -662,25 +662,40 @@ fn alone(b: &[u8]) -> Result<Value> {
     Ok(json!({ "turns": turns, "place": place }))
 }
 
+/// The arenas that have the clips of falls, and those clips.
+const PLACES: [&str; 3] = ["skytemple", "thepit", "dka"];
+const FALLS: [&str; 4] = ["GN_AERIAL_2B_LOOP", "GN_LAND_1", "R_AIR_ROTATE_LOOP_2", "BF_DRAGON_SPIKE_LAND_1"];
+
 pub fn convert(disc: &dyn DiscFile, out: &dyn Vfs) -> Result<()> {
-    let [effects, pairs, shots] = read(disc)?;
+    let [effects, pairs, shots, falls] = read(disc)?;
     if effects.is_empty() {
         return Ok(());
     }
-    out.write("effects.json", &serde_json::to_vec(&json!({ "effects": effects, "pairs": pairs, "shots": shots }))?)
+    let all = json!({ "effects": effects, "pairs": pairs, "shots": shots, "falls": falls });
+    out.write("effects.json", &serde_json::to_vec(&all)?)
 }
 
-fn read(disc: &dyn DiscFile) -> Result<[Map<String, Value>; 3]> {
+fn read(disc: &dyn DiscFile) -> Result<[Map<String, Value>; 4]> {
     let mut pak = Pak::open(disc)?;
-    let [mut all, mut pairs, mut shots] = [Map::new(), Map::new(), Map::new()];
+    let [mut all, mut pairs, mut shots, mut falls] = std::array::from_fn(|_| Map::new());
     for e in pak.entries.clone() {
         let fighter = FINISH.iter().any(|f| f.0 == e.name);
         let stage = ["skytemple", "yinyang", "katakombs"].contains(&e.name.as_str());
         let deaths = e.name == "fatalityanims";
-        if !fighter && !stage && !deaths {
+        let falling = PLACES.contains(&e.name.as_str());
+        if !fighter && !stage && !deaths && !falling {
             continue;
         }
         let bytes = pak.read(&e)?;
+        for item in Archive::parse(&e.name, &bytes)?.items.iter().filter(|i| falling && i.kind == ANIMATION) {
+            let name = item.name.to_uppercase();
+            if let Some((_, name)) = name.split_once("__").filter(|n| FALLS.contains(&n.1)) {
+                falls.insert(name.to_owned(), alone(item.data)?);
+            }
+        }
+        if !fighter && !stage && !deaths {
+            continue;
+        }
         let mut own = Map::new();
         for entry in entries(&bytes, 0)? {
             if !entry.data.starts_with(b" CES") {
@@ -704,7 +719,7 @@ fn read(disc: &dyn DiscFile) -> Result<[Map<String, Value>; 3]> {
             all.insert(e.name, Value::Object(own));
         }
     }
-    Ok([all, pairs, shots])
+    Ok([all, pairs, shots, falls])
 }
 
 #[cfg(test)]
@@ -716,9 +731,14 @@ mod tests {
         assert!(second(b"MKA").is_ok_and(|v| v.is_none()) && second(&[b'M', b'K', b'A', 3, 0]).is_err());
         let Some(path) = std::env::var_os("MKD_DISC") else { return Ok(()) };
         let disc = ok_converter_common::disc::Disc::open_path(std::path::Path::new(&path))?;
-        let [all, pairs, shots] = read(disc.data()?)?;
+        let [all, pairs, shots, falls] = read(disc.data()?)?;
+        assert_eq!(falls.len(), FALLS.len());
+        assert!(falls.values().all(|f| f["turns"].as_object().is_some_and(|t| t.len() > 20) && f["place"][0][5] == 0));
         if let Some(to) = std::env::var_os("OK_EFFECTS_JSON") {
-            std::fs::write(to, serde_json::to_vec(&json!({ "effects": all, "pairs": pairs, "shots": shots }))?)?;
+            std::fs::write(
+                to,
+                serde_json::to_vec(&json!({ "effects": all, "pairs": pairs, "shots": shots, "falls": falls }))?,
+            )?;
         }
         for stage in ["skytemple", "yinyang"] {
             let rain = &all[stage]["rain"];

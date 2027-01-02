@@ -1,5 +1,6 @@
 //! The floors an arena is fought on and the walls about them, as the builder has read them from the disc
 //! (`arenas.json`). The places of a round are in millimetres about the middle of its level's starting places.
+use crate::spar::trap;
 use glam::{Vec2, Vec3};
 use serde::Deserialize;
 
@@ -168,18 +169,20 @@ impl Level {
 #[derive(Clone, Debug)]
 pub struct Ground {
     pub levels: Vec<Level>,
+    /// What is beyond its edges, as numbers of the `TRAPS`.
+    pub traps: Vec<usize>,
 }
 
 impl Default for Ground {
     fn default() -> Self {
-        Self { levels: vec![Level::default()] }
+        Self { levels: vec![Level::default()], traps: vec![] }
     }
 }
 
 impl Ground {
     /// Without an end, for other games.
     pub fn endless() -> Self {
-        Self { levels: vec![Level { radius: f32::INFINITY, ..Level::default() }] }
+        Self { levels: vec![Level { radius: f32::INFINITY, ..Level::default() }], traps: vec![] }
     }
 
     pub fn new(id: &str, told: &Told) -> Self {
@@ -223,7 +226,7 @@ impl Ground {
             }
         };
         let levels: Vec<_> = told.levels.iter().enumerate().map(level).collect();
-        if levels.is_empty() { Self::default() } else { Self { levels } }
+        if levels.is_empty() { Self::default() } else { Self { levels, traps: trap::of(id) } }
     }
 }
 

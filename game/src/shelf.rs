@@ -43,6 +43,7 @@ impl<'a> Shelf<'a> {
         let mut shelf =
             Self { read, hands, common, books: optional(read, "fights.json"), files: optional(read, "effects.json") };
         shelf.common = shelf.clips("misc_anims_list")?;
+        moves::falling(&mut shelf.common, &shelf.files.falls);
         Ok(shelf)
     }
 

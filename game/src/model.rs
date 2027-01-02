@@ -1145,6 +1145,16 @@ impl View {
             self.distance = distance + big + intro * 0.84;
             self.angle = yaw + 0.26 * intro;
             self.pitch = pitch + 0.09 * intro;
+            if let Some(fall) = &game.round.plunge {
+                let (sin, cos) = self.angle.sin_cos();
+                let (up, flat) = self.pitch.sin_cos();
+                let from = self.center + Vec3::new(sin * flat, up, cos * flat) * self.distance;
+                let (eye, center) = fall.view(&players[fall.who], (from, self.center));
+                let way = eye - center;
+                (self.center, self.distance) = (center, way.length().max(0.1));
+                self.angle = way.x.atan2(way.z);
+                self.pitch = (way.y / self.distance).asin();
+            }
             // The shots of the victory, each from where the last has brought the camera.
             if let Some(i) = game.round.winner()
                 && let Some(book) = game.round.books.get(i)
@@ -1262,6 +1272,13 @@ impl View {
                     shadow.toward = ground::toward(told.shadow[1], told.shadow[2]).into();
                 }
             }
+            // In a fall there is no floor under them, until they come to the next.
+            if let Some(fall) = &game.round.plunge {
+                let ground = fall.ground();
+                scene.shadow = scene.shadow.filter(|_| ground.is_some());
+                scene.shadow.iter_mut().for_each(|s| s.floor = ground.unwrap_or(0.));
+                scene.clip[0] = scene.clip[0].min(0.3);
+            }
         }
         scene.tick = self.tick;
         scene.meshes.clone_from(&self.meshes);
@@ -1290,6 +1307,10 @@ impl View {
         for (i, actor) in self.animated.iter_mut().enumerate() {
             if actor.gone
                 || spar.and_then(|game| game.round.players.get(i)).is_some_and(|p| p.hidden())
+                // (who lies far below, once nobody looks there)
+                || spar.is_some_and(|game| {
+                    game.round.plunge.is_none() && game.round.players.get(i).is_some_and(|p| p.drop < -0.5)
+                })
                 || spar.is_some_and(|game| {
                     let round = &game.round;
                     let won = |p: &Player| p.motion == Motion::Win && round.books[i].victory.hidden(p.frame);
