@@ -22,6 +22,9 @@ pub struct Trap {
     walls: (u32, u32),
     /// Or as far from the arena's middle as this, in metres.
     radius: f32,
+    /// Or a floor that breaks: from this far to that from the arena's middle. Only who is knocked into the air by it
+    /// goes through.
+    floor: Option<(f32, f32)>,
     pub end: End,
     /// How high it ends, in the arena's metres.
     bottom: f32,
@@ -84,6 +87,7 @@ const DEATH: Trap = Trap {
     level: 0,
     walls: (31, 60),
     radius: 0.,
+    floor: None,
     end: End::Death,
     bottom: -26.,
     up: 0.14,
@@ -172,6 +176,9 @@ pub const TRAPS: &[Trap] = &[
     Trap { arena: "netherbelly", walls: (41, 41), ..DOWN },
     Trap { arena: "darkprison", walls: (32, 32), ..DOWN },
     Trap { arena: "beetlelair", walls: (44, 44), ..DOWN },
+    // The floors of these two break.
+    Trap { arena: "slaughterhouse", floor: Some((0., 7.5)), up: 0.18, pull: 0.005, out: 0.01, ..DOWN },
+    Trap { arena: "reddragon", floor: Some((5., 9.5)), up: 0.18, pull: 0.005, out: 0.01, ..DOWN },
 ];
 
 /// The traps of an arena.
@@ -223,6 +230,21 @@ impl Plunge {
         Some(self.down.map_or(f32::NEG_INFINITY, |down| (self.tick - down) as f32 - at as f32))
     }
 
+    /// Whether they have gone through a floor.
+    pub fn through(&self, victim: &Player) -> bool {
+        TRAPS[self.trap].floor.is_some() && (self.below || self.speed < 0. && victim.drop < 0.)
+    }
+
+    /// Whether they have come down.
+    pub fn landed(&self) -> bool {
+        self.down.is_some()
+    }
+
+    /// Whether the lasers of the fortress have them now: a tick for each part of the body.
+    pub fn burns(&self) -> bool {
+        self.down.is_none() && self.tick > 40 && self.tick.is_multiple_of(4)
+    }
+
     /// How high the floor is that the camera sees.
     pub fn ground(&self) -> Option<f32> {
         let trap = &TRAPS[self.trap];
@@ -266,7 +288,7 @@ impl Round {
         let level = self.floor();
         let height = level.origin.y;
         let hit = self.players.iter().enumerate().find_map(|(who, p)| {
-            if !matches!(p.motion, Motion::Fall | Motion::Launch) || p.speed.abs() < 40 || p.frame > 40 {
+            if !matches!(p.motion, Motion::Fall | Motion::Launch) || p.frame > 40 {
                 return None;
             }
             let way = p.axis * p.speed.signum() as f32;
@@ -274,6 +296,14 @@ impl Round {
                 let trap = &TRAPS[n];
                 // Who is beaten already does not get to the next level.
                 if trap.level != self.level || p.hp == 0 && trap.end != End::Death {
+                    return None;
+                }
+                if let Some((near, far)) = trap.floor {
+                    let middle = (p.pos * 0.001 + Vec2::new(level.origin.x, level.origin.z)).length();
+                    let breaks = p.motion == Motion::Launch && (near..far).contains(&middle);
+                    return breaks.then_some((who, n, way));
+                }
+                if p.speed.abs() < 40 {
                     return None;
                 }
                 let out = if trap.radius > 0. {
@@ -339,9 +369,15 @@ impl Round {
         if !f.below || trap.end == End::Death {
             victim.pos += f.way * (f.out * 1000.);
         }
+        if trap.floor.is_some() && !f.below && f.speed < 0. && (0. ..-f.speed).contains(&-victim.drop) {
+            crate::sound::broken(trap.arena, false).into_iter().for_each(|c| c.play());
+        }
         let deep = victim.drop - f.floor;
         match trap.end {
-            End::Level(n) if !f.below && (f.tick > CUT || f.speed < 0. && deep < (-f.floor * 0.5).min(LAST)) => {
+            End::Level(n)
+                if !f.below
+                    && (f.tick > CUT && trap.floor.is_none() || f.speed < 0. && deep < (-f.floor * 0.5).min(LAST)) =>
+            {
                 f.below = true;
                 self.enter(n);
                 let victim = &mut self.players[f.who];
@@ -358,6 +394,9 @@ impl Round {
             f.down = Some(f.tick);
             kumite_sdk::rumble(f.who as u8, 0.7, 0.2);
             Cue::Slam.play();
+            if trap.floor.is_some() {
+                crate::sound::broken(trap.arena, true).into_iter().for_each(|c| c.play());
+            }
         }
         self.plunge = Some(f);
         true
@@ -458,6 +497,26 @@ mod tests {
             }
         }
         assert!(seen && r.players[1].hp == 0 && r.plunge.is_none());
+    }
+
+    #[test]
+    fn a_floor_breaks_under_who_comes_down_on_it_from_the_air() {
+        for (arena, motion, goes) in [
+            ("slaughterhouse", Motion::Launch, true),
+            ("slaughterhouse", Motion::Fall, false),
+            ("reddragon", Motion::Launch, false),
+            ("courtyard", Motion::Launch, false),
+        ] {
+            let mut r = round(arena, 33.);
+            r.players[1].set(motion);
+            r.push(1, 0, 60);
+            let mut broke = false;
+            for _ in 0..400 {
+                wait(&mut r, 1, [0, 0]);
+                broke |= r.plunge.as_ref().is_some_and(|f| f.through(&r.players[1]) && r.level == 0);
+            }
+            assert_eq!((r.level, broke, r.players[1].drop), (usize::from(goes), goes, 0.), "{arena} {motion:?}");
+        }
     }
 
     fn knock(r: &mut Round) {

@@ -41,12 +41,17 @@ fn channel(data: &[u8], h: &mut History, dst: &mut Vec<i16>) -> Result<()> {
     Ok(())
 }
 
+/// A sample that is kept whole: its channels one after the other.
 fn resident(b: &[u8]) -> Result<Vec<u8>> {
-    let rate = word(b, 12)?;
-    ensure!(word(b, 8)? == 1 && word(b, 16)? as usize + 20 == b.len(), "expected mono MSL sample");
-    let mut pcm = vec![];
-    channel(&b[20..], &mut History::default(), &mut pcm)?;
-    wave(rate, 1, &pcm)
+    let (channels, rate, size) = (word(b, 8)? as usize, word(b, 12)?, word(b, 16)? as usize);
+    ensure!((1..=2).contains(&channels) && size > 0 && channels * size + 20 == b.len(), "unknown MSL sample");
+    let mut pcm = vec![vec![]; channels];
+    for (data, pcm) in b[20..].chunks(size).zip(&mut pcm) {
+        channel(data, &mut History::default(), pcm)?;
+    }
+    let long = pcm.iter().map(Vec::len).min().unwrap_or_default();
+    let both: Vec<_> = (0..long).flat_map(|i| pcm.iter().map(move |c| c[i])).collect();
+    wave(rate, channels as u16, &both)
 }
 
 fn stereo(data: &[u8], stride: usize, last: usize, dst: &mut Vec<i16>) -> Result<()> {
@@ -134,7 +139,7 @@ pub(super) fn convert(iso: &mut Iso, lba: u32, len: u32, out: &dyn Vfs) -> Resul
             let name = std::str::from_utf8(names.next().context("missing MS2 bank name")?)?;
             banks.insert(name, (offset, size));
         } else if tag == 0x2000_0000 + i as u32
-            && matches!(i, 2 | 22..=25 | 72..=134 | 244 | 312..=317 | 354 | 393 | 394 | 401 | 413 | 417 | 492 | 511 | 531 | 671
+            && matches!(i, 2 | 22..=25 | 72..=134 | 244 | 302 | 306 | 312..=317 | 342..=344 | 354 | 393 | 394 | 401 | 413 | 417 | 492 | 511 | 531 | 671
             | 696 | 703 | 704 | 707 | 711..=713 | 719 | 753 | 784 | 786 | 3280..=3291 | 3308 | 3310 | 3320
             | 3350 | 3355 | 3396..=3399 | 3404..=3407 | 3412..=3415 | 3420..=3423 | 3474..=3476 | 3488..=3498 | 6755 | 6759)
         {
@@ -216,6 +221,17 @@ mod tests {
         assert_eq!(&pcm[27..29], &[7, 7]);
         assert!(channel(&blocks[32..], &mut History::default(), &mut pcm).is_err());
         assert!(channel(&blocks[..15], &mut History::default(), &mut pcm).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_sample_has_its_channels_one_after_the_other() -> Result<()> {
+        let mut b: Vec<u8> = [1u32, 65536, 2, 22050, 16].iter().flat_map(|w| w.to_le_bytes()).collect();
+        b.extend([0u8, 1].iter().chain(&[0x11; 14]).chain(&[0, 1]).chain(&[0x22; 14]));
+        let wave = resident(&b)?;
+        assert_eq!((wave[22], &wave[44..48]), (2, &[0, 16, 0, 32][..]));
+        b.pop();
+        assert!(resident(&b).is_err());
         Ok(())
     }
 

@@ -26,6 +26,35 @@ pub enum Does {
     Rides(usize, bool),
     /// The stamp.
     Stamps,
+    /// The hole in a floor that broke, seen from above or, a level deeper, in the ceiling.
+    Holes(bool),
+    /// A board out of that hole.
+    Splinters(u32),
+}
+
+/// Where a floor broke, in metres from the arena's middle, whether that is seen from below now, and for how long.
+#[derive(Clone, Copy, Debug)]
+pub struct Broken {
+    pub at: Vec3,
+    pub below: bool,
+    pub since: f32,
+}
+
+/// The ceiling over the cellar of the slaughterhouse.
+const CEILING: f32 = -3.05;
+const BOARDS: u32 = 21;
+
+/// Where a board is: they jump up where the floor breaks, and come down with whoever falls.
+fn splinter(n: u32, broken: &Broken) -> Mat4 {
+    // (always the same ones: numbers that look like chance)
+    let any = |k: u32| ((n * 7 + k) as f32 * 12.9898).sin().mul_add(43758.547, 0.).rem_euclid(1.);
+    let (t, side) = (broken.since, Quat::from_rotation_y(any(0) * PI * 2.) * Vec3::X);
+    let up = if broken.below { -0.05 - 0.2 * any(1) } else { 0.1 + 0.05 * any(1) };
+    let high = if broken.below { CEILING } else { 0. };
+    let pull = 0.003 * t * t;
+    let pos = broken.at.with_y(high) + side * (0.2 + (0.03 + 0.04 * any(2)) * t) + Vec3::Y * (up * t - pull);
+    let turn = Quat::from_euler(EulerRot::YXZ, any(3) * 6., any(4) * 6. + t * 0.09, t * (0.09 + 0.17 * any(5)));
+    Mat4::from_scale_rotation_translation(Vec3::splat(0.1 + 0.65 * any(6)), turn, pos)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -95,6 +124,14 @@ pub const EXTRAS: &[Extra] = &[
 /// Those of an arena.
 pub fn of(arena: &str) -> Vec<Extra> {
     let mut all: Vec<_> = EXTRAS.iter().filter(|e| e.arena == arena).copied().collect();
+    if arena == "slaughterhouse" {
+        let mut add = |model, does| all.push(extra("slaughterhouse", model, [0.; 3], [0., 0.], does, None));
+        add("SH_WOODHOLE", Does::Holes(false));
+        add("SH_WOODHOLE2", Does::Holes(true));
+        for n in 0..BOARDS {
+            add(if n % 3 == 0 { "SH_BOARD01" } else { "SH_BOARD02" }, Does::Splinters(n));
+        }
+    }
     if arena == "hellsfoundry" {
         let mut add = |model, turn, does| all.push(extra("hellsfoundry", model, [0.; 3], [0., turn], does, None));
         for n in 0..5 {
@@ -254,7 +291,7 @@ impl Stands {
 
     /// Puts its corners where they are at this tick, in the light of the level.
     /// `stamp` is the tick of the foundry's stamp.
-    pub fn show(&mut self, tick: u32, stamp: f32, origin: Vec3, light: Option<&Lights>) {
+    pub fn show(&mut self, tick: u32, stamp: f32, broken: Option<&Broken>, origin: Vec3, light: Option<&Lights>) {
         let Extra { at, turn, does, .. } = self.extra;
         let speed = if let Does::Plays(_, speed) = does { speed } else { 1. };
         let long = self.clip.as_ref().map_or(1., |c| c.duration.max(0.01));
@@ -280,6 +317,16 @@ impl Stands {
                 let gone = trays(tick).0 * way;
                 upright(Vec3::new(((n as f32 + gone).rem_euclid(5.) - 2.) * TRAYS, 0., off), turn)
             }
+            // (what is not there is a point)
+            Does::Holes(below) => match broken.filter(|b| b.below == below) {
+                Some(b) if below => upright(b.at.with_y(CEILING), Vec2::new(PI, 0.)),
+                Some(b) => upright(b.at.with_y(0.05), Vec2::ZERO),
+                None => Mat4::from_scale(Vec3::ZERO),
+            },
+            Does::Splinters(n) => match broken.filter(|b| b.since < 100.) {
+                Some(b) => splinter(n, b),
+                None => Mat4::from_scale(Vec3::ZERO),
+            },
             Does::Stamps => upright(Vec3::Y * stamping(stamp).0, turn),
             Does::Rides(n, stamped) => {
                 let places = n as f32 + stamping(stamp).1 - if stamped { 2. } else { 0. };
@@ -297,7 +344,13 @@ impl Stands {
             }
         };
         let place = Mat4::from_translation(-origin) * place;
-        crate::model::pose(&self.model, &bones, &mut self.points, |_, _| true);
+        if self.model.joints.is_empty() {
+            for (p, v) in self.points.iter_mut().zip(&self.model.vertices) {
+                (p.pos, p.normal) = (v.pos, Vec3::from(v.normal).extend(0.).into());
+            }
+        } else {
+            crate::model::pose(&self.model, &bones, &mut self.points, |_, _| true);
+        }
         for (p, v) in self.points.iter_mut().zip(&self.model.vertices) {
             p.pos = place.transform_point3(p.pos.into()).into();
             let up = place.transform_vector3(Vec3::from_slice(&p.normal)).normalize_or_zero();
@@ -349,6 +402,17 @@ mod tests {
         assert_eq!((stamping(100.).0, stamping(THERE)), (0., (HIGH, 0.)));
         assert!((trays(FILLED + GOES).0 - 1.).abs() < 1e-3 && trays(100).1 && !trays(FILLED).1);
         assert_eq!(of("hellsfoundry").len(), 20);
+    }
+
+    #[test]
+    fn boards_jump_out_of_a_broken_floor_and_down_from_its_ceiling() {
+        let at = Vec3::new(2., 0., 1.);
+        for n in 0..BOARDS {
+            let high = |below, since| splinter(n, &Broken { at, below, since }).w_axis.y;
+            assert!(high(false, 10.) > 0.5 && high(false, 90.) < -5.);
+            assert!(high(true, 0.) == CEILING && high(true, 10.) < CEILING);
+        }
+        assert_eq!(of("slaughterhouse").len(), 2 + BOARDS as usize);
     }
 
     #[test]

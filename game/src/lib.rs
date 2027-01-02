@@ -1,5 +1,6 @@
 //! Local OpenKumite fights and a model viewer using the player's converted disc.
 mod actor;
+mod air;
 mod body;
 mod book;
 mod extras;

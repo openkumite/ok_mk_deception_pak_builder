@@ -404,6 +404,8 @@ pub struct View {
     walls: Vec<(u32, u32)>,
     /// What stands in the arena beside its scenery.
     extras: Vec<Stands>,
+    /// The floor that broke last.
+    broken: Option<extras::Broken>,
     /// The pictures of what burns, by the file of its frames.
     frames: HashMap<&'static str, u32>,
 }
@@ -462,6 +464,7 @@ impl View {
             sides: vec![],
             walls: vec![],
             extras: vec![],
+            broken: None,
             arena: String::new(),
             lights: vec![],
         };
@@ -643,6 +646,7 @@ impl View {
             Ok(mesh)
         })?;
         view.fx.floor = floor;
+        view.fx.air(0, view.ground.levels.first().map_or(Vec3::ZERO, |l| l.origin));
         Ok(view)
     }
 
@@ -897,6 +901,7 @@ impl View {
             if let Some(storm) = &mut self.storm {
                 storm.travel(by);
             }
+            self.fx.air(level, self.ground.levels[level].origin);
         }
         for thing in &self.scenery {
             if thing.moves.is_empty() {
@@ -1373,12 +1378,27 @@ impl View {
                 && (0..steps).any(|n| stamp as i32 == (extras::STAMP + n) as i32)
             {
                 crate::sound::stamp().play();
+                self.fx.stamp(origin);
             }
+            self.broken = match (&game.round.plunge, self.broken.take()) {
+                (Some(f), None) if f.through(&game.round.players[f.who]) => {
+                    let at = origin + crate::ring::world(game.round.players[f.who].pos, 0.);
+                    Some(extras::Broken { at, below: false, since: 0. })
+                }
+                (_, Some(b)) if !b.below && self.level > 0 => {
+                    // They come down where a fight would begin there, not under the hole.
+                    let at = game.round.plunge.as_ref().map(|f| game.round.players[f.who].pos);
+                    let at = at.map_or(b.at, |p| origin + crate::ring::world(p, 0.));
+                    Some(extras::Broken { at, below: true, since: 0. })
+                }
+                (None, Some(_)) if self.level == 0 => None,
+                (_, b) => b.map(|b| extras::Broken { since: b.since + steps as f32, ..b }),
+            };
             for stands in &mut self.extras {
                 for _ in 0..steps {
                     stands.swing(&fighters, origin);
                 }
-                stands.show(self.tick, stamp, origin, self.lights.get(self.level));
+                stands.show(self.tick, stamp, self.broken.as_ref(), origin, self.lights.get(self.level));
                 for (id, points) in &stands.parts {
                     scene::mesh_move(*id, &stands.points[points.clone()]);
                 }

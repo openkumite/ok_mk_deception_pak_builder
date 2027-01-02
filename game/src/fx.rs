@@ -1,5 +1,6 @@
 //! Particles as the disc defines them: rain and snow about the camera, sparks, fire, ice and blood where the scripts put
 //! them. For the eye only: nothing of the match depends on them, so every computer of an online match has its own.
+use crate::air;
 use crate::spar::{Motion, Round};
 use anyhow::Result;
 use glam::{Mat4, Quat, Vec3};
@@ -24,6 +25,8 @@ pub struct Effect {
     offset: Vec3,
     #[serde(rename = "box")]
     room: Vec3,
+    /// Where the middle of that box is.
+    middle: Vec3,
     speed: Vec3,
     spread: Vec3,
     /// Around an axis, where they start and how they fly: the axis, the distances from it, those along it.
@@ -31,9 +34,17 @@ pub struct Effect {
     ring: [f32; 7],
     /// Away from the middle, slowest and fastest.
     burst: [f32; 2],
+    /// Straight away from a point: the point, and how fast.
+    away: [f32; 4],
+    /// How fast it turns, and by how much that differs.
+    spin: [f32; 2],
     fall: Vec3,
     pull: f32,
     size: [f32; 2],
+    /// One of these sizes, if there are any.
+    sizes: Vec<f32>,
+    /// How many ticks old the whole is when it starts.
+    head: f32,
     grow: f32,
     grows: f32,
     color: [f32; 4],
@@ -65,14 +76,19 @@ impl Default for Effect {
             around: false,
             offset: Vec3::ZERO,
             room: Vec3::ZERO,
+            middle: Vec3::ZERO,
             speed: Vec3::ZERO,
             spread: Vec3::ZERO,
             disc: [0.; 7],
             ring: [0.; 7],
             burst: [0.; 2],
+            away: [0.; 4],
+            spin: [0.; 2],
             fall: Vec3::ZERO,
             pull: 0.,
             size: [1.; 2],
+            sizes: vec![],
+            head: 0.,
             grow: 0.,
             grows: 0.,
             color: [255.; 4],
@@ -158,8 +174,11 @@ struct Speck {
     age: f32,
     size: f32,
     turn: f32,
+    spin: f32,
     /// The stream it is of.
     of: u32,
+    /// Of the arena's own air.
+    air: bool,
 }
 
 /// Where new ones come from: a joint of a fighter, or a place.
@@ -173,6 +192,8 @@ pub const TORCH: u32 = 39;
 pub enum At {
     Joint(usize, u32),
     Place(Vec3),
+    /// Always there, in the air of an arena.
+    Air(Vec3),
 }
 
 struct Source {
@@ -213,6 +234,9 @@ pub struct Fx {
     crushed: bool,
     /// No rain now: it is for the dark hours here.
     pub dry: bool,
+    /// Whose arena it is, whether the last fall has ended or gone through a floor, and when a laser burns next.
+    arena: String,
+    fell: (bool, bool),
 }
 
 /// Quads a texture has room for: the rain needs 800, the blood of a body cut in two more.
@@ -222,6 +246,7 @@ pub const ROOM: usize = 3000;
 const LASTS: f32 = 100.;
 /// How long lightning lasts.
 const FLASH: i32 = 26;
+const WEATHER: [&str; 4] = ["rain", "snow", "rain_splash_anim4x4_z", "snow_splash"];
 /// The number of the stage among the fighters.
 pub const STAGE: usize = usize::MAX;
 
@@ -239,7 +264,13 @@ impl Fx {
     pub fn load(files: &Files, owners: &[(usize, &str)], read: Read, paint: Paint) -> Result<Self> {
         let mut fx = Self { seed: 0x9e37_79b9, ..Self::default() };
         for &(owner, id) in owners {
+            if owner == STAGE {
+                fx.arena = id.to_owned();
+            }
             for (name, e) in files.effects.get(id).into_iter().flatten() {
+                if owner == STAGE && !WEATHER.contains(&name.as_str()) && !air::uses(id, name) {
+                    continue;
+                }
                 let mut e = e.clone();
                 if name == "snow" {
                     // The disc gives it no size. A metre is right for a streak of rain, not for a flake.
@@ -317,10 +348,35 @@ impl Fx {
                 Effect { file: format!("{id}/rope"), life: 1., most: 400., size: [0.08; 2], ..Effect::default() };
             fx.define(owner, "rope", rope, read, paint)?;
         }
-        for name in ["rain", "snow", "rain_splash_anim4x4_z", "snow_splash"] {
+        for name in WEATHER {
             fx.start(STAGE, name, At::Place(Vec3::ZERO), f32::INFINITY);
         }
         Ok(fx)
+    }
+
+    /// Fills the air of a level, whose own middle is at `origin`, as if it had always been there.
+    pub fn air(&mut self, level: usize, origin: Vec3) {
+        self.sources.retain(|s| !matches!(s.at, At::Air(_)));
+        self.specks.retain(|s| !s.air);
+        let mut head = 0f32;
+        let arena = self.arena.clone();
+        for (n, (name, at)) in air::of(&arena, level).enumerate() {
+            let Some(&kind) = self.names.get(&(STAGE, name.to_owned())) else { continue };
+            head = head.max(self.kinds[kind].0.head).max(self.kinds[kind].0.life);
+            let (at, of) = (At::Air(at - origin), n as u32 + 1);
+            self.sources.push(Source { kind, at, way: Vec3::ZERO, of, age: 0., ends: f32::INFINITY });
+        }
+        for _ in 0..head.min(600.) as u32 {
+            self.step(None, &[], &|_, _| Mat4::IDENTITY, Vec3::ZERO, Vec3::Z);
+        }
+    }
+
+    /// The stamp of the foundry has come down.
+    pub fn stamp(&mut self, origin: Vec3) {
+        let arena = self.arena.clone();
+        for (name, at) in air::stamps(&arena) {
+            self.start(STAGE, name, At::Place(at - origin), 1.);
+        }
     }
 
     fn define(&mut self, owner: usize, name: &str, e: Effect, read: Read, paint: Paint) -> Result<()> {
@@ -434,15 +490,25 @@ impl Fx {
         }
         let e = self.kinds[kind].0.clone();
         let turn = self.random() * TAU;
-        let inside = self.within(e.room) + self.about(e.disc, turn);
+        let inside = e.middle + self.within(e.room) + self.about(e.disc, turn);
         let mut speed = e.speed + self.within(e.spread) + self.about(e.ring, turn);
         if e.burst[1] > 0. {
             let any = self.within(Vec3::ONE).normalize_or(Vec3::Y);
             speed += any.with_y(any.y.abs()) * (e.burst[0] + (e.burst[1] - e.burst[0]) * self.random());
         }
-        let size = e.size[0] + (e.size[1] - e.size[0]) * self.random();
+        let [x, y, z, fast] = e.away;
+        if fast != 0. {
+            speed += (inside - Vec3::new(x, y, z)).normalize_or_zero() * fast;
+        }
+        let size = if e.sizes.is_empty() {
+            e.size[0] + (e.size[1] - e.size[0]) * self.random()
+        } else {
+            e.sizes[(self.random() * e.sizes.len() as f32) as usize]
+        };
         let flat = e.flat();
-        let turn = if flat || e.file.contains("meat") { self.random() * TAU } else { 0. };
+        let spins = e.spin != [0.; 2];
+        let turn = if flat || spins || e.file.contains("meat") { self.random() * TAU } else { 0. };
+        let spin = if spins { e.spin[0] + e.spin[1] * (self.random() * 2. - 1.) } else { 0. };
         let mut pos = at + front * (e.offset + inside);
         if e.file.ends_with("splash") {
             // They stand on the floor.
@@ -451,7 +517,18 @@ impl Fx {
         if flat {
             pos.y = self.ground(pos) + 0.012 + self.random() * 0.01;
         }
-        self.specks.push(Speck { kind, home: at, pos, speed: front * speed + way, age: 0., size, turn, of });
+        self.specks.push(Speck {
+            kind,
+            home: at,
+            pos,
+            speed: front * speed + way,
+            age: 0.,
+            size,
+            turn,
+            spin,
+            of,
+            air: false,
+        });
     }
 
     /// What happened in the match since the last tick.
@@ -563,6 +640,7 @@ impl Fx {
             (0..3).for_each(|n| self.fan(who, at + Vec3::Y * 0.3 * n as f32));
         }
         self.crushed = crushed.is_some();
+        self.fallen(round);
         for (i, shot) in round.shots.iter().enumerate() {
             let Some(shot) = shot else { continue };
             let trail =
@@ -578,6 +656,31 @@ impl Fx {
         }
     }
 
+    /// What breaks, burns or splashes where somebody falls.
+    fn fallen(&mut self, round: &Round) {
+        let Some(f) = &round.plunge else {
+            self.fell = (false, false);
+            return;
+        };
+        let arena = self.arena.clone();
+        let p = &round.players[f.who];
+        let at = At::Place(crate::ring::world(p.pos, p.drop.max(0.)));
+        if f.through(p) && !self.fell.1 {
+            self.fell.1 = true;
+            air::breaks(&arena).iter().for_each(|n| self.start(STAGE, n, at, 1.));
+        }
+        if f.landed() && !self.fell.0 {
+            self.fell.0 = true;
+            let at = At::Place(crate::ring::world(p.pos, p.drop + 0.1));
+            air::lands(&arena).iter().for_each(|n| self.start(STAGE, n, at, 6.));
+        }
+        let burns = air::burns(&arena);
+        if !burns.is_empty() && f.burns() {
+            let joint = air::BURNT[(self.random() * air::BURNT.len() as f32) as usize];
+            burns.iter().for_each(|n| self.start(STAGE, n, At::Joint(f.who, joint), 1.));
+        }
+    }
+
     /// One tick on. `joints` finds a joint of a fighter in the world. Without a round only the weather goes on.
     pub fn step(
         &mut self,
@@ -588,7 +691,7 @@ impl Fx {
         ahead: Vec3,
     ) {
         if round.is_none_or(|r| r.ticks == 0) {
-            self.specks.retain(|s| self.kinds[s.kind].0.around);
+            self.specks.retain(|s| s.air || self.kinds[s.kind].0.around);
             self.sources.retain(|s| s.ends == f32::INFINITY);
         }
         self.storm -= 1;
@@ -602,7 +705,8 @@ impl Fx {
         let place = |who, joint| joints(who, joint).w_axis.truncate();
         let mut sources = std::mem::take(&mut self.sources);
         for s in &mut sources {
-            if self.dry && s.ends == f32::INFINITY {
+            let air = matches!(s.at, At::Air(_));
+            if self.dry && s.ends == f32::INFINITY && !air {
                 continue;
             }
             let (rate, around, most) = {
@@ -625,7 +729,7 @@ impl Fx {
                 }
                 // The splashes are all over the floor the camera sees.
                 At::Place(_) if s.ends == f32::INFINITY => ((eye + ahead * 7.).with_y(0.03), Quat::IDENTITY),
-                At::Place(at) => (at, Quat::IDENTITY),
+                At::Place(at) | At::Air(at) => (at, Quat::IDENTITY),
             };
             let new = if around {
                 most as usize - self.specks.iter().filter(|p| p.kind == s.kind).count().min(most as usize)
@@ -636,16 +740,18 @@ impl Fx {
                 At::Joint(who, joint) => {
                     joints(who, joint).transform_vector3(s.way).normalize_or_zero() * s.way.length()
                 }
-                At::Place(_) => s.way,
+                At::Place(_) | At::Air(_) => s.way,
             };
             let chance = self.seed;
-            if s.of != 0 {
+            if s.of != 0 && !air {
                 self.seed = s.of;
             }
+            let from = self.specks.len();
             for _ in 0..new {
                 self.spawn(s.kind, at, front, way, s.of);
             }
-            if s.of != 0 {
+            self.specks[from..].iter_mut().for_each(|s| s.air = air);
+            if s.of != 0 && !air {
                 self.seed = chance;
             }
             s.age += 1.;
@@ -658,6 +764,7 @@ impl Fx {
             s.age += 1.;
             s.speed += e.fall;
             s.pos += s.speed;
+            s.turn += s.spin;
             if e.pull != 0. {
                 s.pos += (s.home - s.pos) * e.pull;
             }

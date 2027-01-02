@@ -59,6 +59,14 @@ fn particles(s: &Script, archive: &str) -> Map<String, Value> {
             "rate": float(*rate), "life": float(*life), "most": float(*most), "add": *add == 1, "around": *wide == 1,
         });
         let list = |w: &[u32]| json!(w.iter().map(|w| float(*w)).collect::<Vec<_>>());
+        if !short {
+            // How it drifts, and the pull on it.
+            for (key, words) in [("speed", &t.words[8..11]), ("fall", &t.words[11..14])] {
+                if words.iter().any(|w| float(*w).abs() > 1e-9) {
+                    v[key] = list(words);
+                }
+            }
+        }
         let from = row(*emitter, "_emitter");
         if let Some(from @ [_, _, _, _, ..]) = from {
             v["offset"] = list(&from[..3]);
@@ -66,24 +74,40 @@ fn particles(s: &Script, archive: &str) -> Map<String, Value> {
                 match (call, given) {
                     (0x659, [n]) => v["time"] = json!(float(*n)),
                     (0x654, [PLACE | START, room @ ..]) => v["box"] = list(room),
-                    (0x657, [PLACE, .., x, y, z]) => v["box"] = list(&[*x, *y, *z]),
+                    (0x657, [PLACE | START, at @ .., x, y, z]) => {
+                        v["box"] = list(&[*x, *y, *z]);
+                        v["middle"] = list(at);
+                    }
                     // Around an axis: from and to which distance from it, then along it.
-                    (0x655 | 0x656 | 0x658, [to @ (PLACE | SPEED), x, y, z, wide @ ..]) => {
+                    (0x655 | 0x656 | 0x658, [to @ (PLACE | START | SPEED), x, y, z, wide @ ..]) => {
                         let n = |i: usize| wide.get(i).map_or(0., |w| float(*w));
                         let (near, far) = match call {
                             0x655 => (0., n(0)),
                             0x656 => (n(0), n(1)),
                             _ => (n(0) - n(1), n(0) + n(1)),
                         };
-                        v[if *to == PLACE { "disc" } else { "ring" }] =
+                        v[if *to == SPEED { "ring" } else { "disc" }] =
                             json!([float(*x), float(*y), float(*z), near, far, n(2) - n(3), n(2) + n(3)]);
                     }
-                    (0x65c | 0x65d, [PLACE, r]) => v["box"] = list(&[*r, *r, *r]),
+                    (0x65c | 0x65d, [PLACE | START, r]) => v["box"] = list(&[*r, *r, *r]),
                     (0x657, [SPEED, x, y, z, a, b, c]) => {
                         v["speed"] = list(&[*x, *y, *z]);
                         v["spread"] = list(&[*a, *b, *c]);
                     }
                     (0x65f, [SPEED, PLACE, .., slow, fast]) => v["burst"] = list(&[*slow, *fast]),
+                    // Straight away from a point.
+                    (0x660, [SPEED, PLACE | START, x, y, z, fast, ..]) => {
+                        v["away"] = list(&[*x, *y, *z, *fast]);
+                    }
+                    (0x665, [turn, more]) => v["spin"] = list(&[*turn, *more]),
+                    (0x667, [n]) => v["grow"] = json!(float(*n)),
+                    (0x668, [id]) => {
+                        if let Some(sizes) = row(*id, "size") {
+                            v["sizes"] = list(sizes);
+                        }
+                    }
+                    // So old is it when it is first seen.
+                    (0x672, [ticks, ..]) => v["head"] = json!(float(*ticks)),
                     (0x651, [COLOR, rgba @ ..]) => v["color"] = json!(rgba),
                     (0x661, [SIZE, n]) => v["size"] = list(&[*n, *n]),
                     (0x650, [SIZE, a, b]) => v["size"] = list(&[*a, *b]),
@@ -113,8 +137,17 @@ fn particles(s: &Script, archive: &str) -> Map<String, Value> {
             } else if lasts > 0. {
                 v["life"] = json!(lasts);
             }
-        } else if let Some([n, ..]) = row(*third, "_size") {
+        } else if let Some([n, more @ ..]) = row(*third, "_size") {
             v["size"] = list(&[*n, *n]);
+            // From this size to that in the time it lasts.
+            if let (Some(last), 1.0..) = (more.first(), float(*life)) {
+                v["grow"] = json!((float(*last) - float(*n)) / float(*life));
+            }
+        }
+        // shortcut: how the program fades these is not known. One picture alone would be gone at once, so it fades in
+        // the second half of its time; change here if it is ever known
+        if !short && cells == 1 && STAGES.contains(&archive) && float(*life) > 0. {
+            v["fade"] = json!([float(*life) * 0.5, float(*life), 255., 0.]);
         }
         let columns = if part > 0. { (1. / part).round().clamp(1., 8.) } else { 1. };
         v["cells"] = json!([if cells > 1 { columns as u32 } else { 1 }, cells.max(1)]);
@@ -663,7 +696,33 @@ fn alone(b: &[u8]) -> Result<Value> {
 }
 
 /// The arenas that have the clips of falls, and those clips.
-const PLACES: [&str; 3] = ["skytemple", "thepit", "dka"];
+/// The arenas whose dust, smoke and weather the game shows.
+const STAGES: [&str; 23] = [
+    "beetlelair",
+    "courtyard",
+    "darkprison",
+    "deadpool",
+    "dka",
+    "dragonmountain",
+    "fallingcliff",
+    "fortress",
+    "hellsfoundry",
+    "kangtomb",
+    "katakombs",
+    "kuatanpalace",
+    "livingforest",
+    "lostwarriors",
+    "lower_mines",
+    "netherbelly",
+    "nexus_arena",
+    "portal",
+    "reddragon",
+    "skytemple",
+    "slaughterhouse",
+    "thepit",
+    "yinyang",
+];
+const PLACES: [&str; 4] = ["skytemple", "thepit", "dka", "hellsfoundry"];
 const FALLS: [&str; 5] =
     ["GN_AERIAL_2B_LOOP", "GN_SPIKE_LAND_1", "R_AIR_ROTATE_LOOP_2", "BF_DRAGON_SPIKE_LAND_1", "GN_SMASHER_1"];
 
@@ -681,7 +740,7 @@ fn read(disc: &dyn DiscFile) -> Result<[Map<String, Value>; 4]> {
     let [mut all, mut pairs, mut shots, mut falls] = std::array::from_fn(|_| Map::new());
     for e in pak.entries.clone() {
         let fighter = FINISH.iter().any(|f| f.0 == e.name);
-        let stage = ["skytemple", "yinyang", "katakombs"].contains(&e.name.as_str());
+        let stage = STAGES.contains(&e.name.as_str());
         let deaths = e.name == "fatalityanims";
         let falling = PLACES.contains(&e.name.as_str());
         if !fighter && !stage && !deaths && !falling {
@@ -741,6 +800,10 @@ mod tests {
                 serde_json::to_vec(&json!({ "effects": all, "pairs": pairs, "shots": shots, "falls": falls }))?,
             )?;
         }
+        // Steam rises and glass falls.
+        assert!(all["hellsfoundry"]["hf_bowl_steam_1_pfx"]["speed"][1].as_f64().is_some_and(|y| y > 0.016));
+        assert!(all["reddragon"]["glassbreak"]["fall"][1].as_f64().is_some_and(|y| y < -0.001));
+        assert_eq!(all["slaughterhouse"]["sh_bird_1_pfx"]["middle"], json!([-45., 8., 40.]));
         for stage in ["skytemple", "yinyang"] {
             let rain = &all[stage]["rain"];
             assert_eq!((&rain["file"], &rain["most"]), (&json!(format!("{stage}/rain")), &json!(800.)));
