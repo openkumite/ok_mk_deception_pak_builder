@@ -30,11 +30,20 @@ pub fn object(model: &ModelData, p: &Prim) -> Option<u32> {
     Some(n.parse::<u32>().ok()? + if beside { 1000 } else { 0 })
 }
 
+/// The lowest and the highest corner of the room it takes.
+pub fn room(vertices: &[Vertex]) -> [Vec3; 2] {
+    vertices.iter().fold([Vec3::INFINITY, Vec3::NEG_INFINITY], |[a, b], v| [a.min(v.pos.into()), b.max(v.pos.into())])
+}
+
+/// Whether some of that room is nearer to the camera than what it looks at, `to` from it.
+pub fn before(eye: Vec3, to: Vec3, [low, high]: [Vec3; 2]) -> bool {
+    let nearest = Vec3::select(to.cmpgt(Vec3::ZERO), low, high);
+    (nearest - eye).dot(to) < to.length_squared()
+}
+
 /// The room an object takes, if it is no wider than a pillar or a plinth.
 pub fn slim(vertices: &[Vertex]) -> Option<(Vec3, Vec3)> {
-    let (low, high) = vertices
-        .iter()
-        .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(a, b), v| (a.min(v.pos.into()), b.max(v.pos.into())));
+    let [low, high] = room(vertices);
     ((high - low).with_y(0.).max_element() < 3.).then_some((low, high))
 }
 
@@ -68,7 +77,8 @@ pub fn stands(vertices: &[Vertex], levels: &[Level]) -> bool {
 /// A mesh with its corners and indices, and the planes it is in: none for what lies flat.
 pub type Side = (Vec<Vertex>, Vec<u32>, Vec<Vec4>);
 
-/// Parts a mesh by the way it faces. The disc's walls have no backs: seen from behind they are not there.
+/// Parts a mesh by the way it faces. Those between the camera and the fighters
+/// are not drawn from behind. The console draws both sides of all, and some of the disc's corners face the wrong way.
 pub fn sides(vertices: &[Vertex], indices: &[u32]) -> Vec<Side> {
     let mut all: [Side; 9] = Default::default();
     let mut placed = vec![[u32::MAX; 9]; vertices.len()];
@@ -275,6 +285,15 @@ impl Storm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_is_before_the_fighters_is_in_the_way() {
+        let (eye, to) = (Vec3::new(0., 1.5, 5.), Vec3::new(0., -0.5, -5.));
+        let wall = |z: f32| [Vec3::new(-9., 0., z - 0.5), Vec3::new(9., 6., z)];
+        assert!(before(eye, to, wall(4.)) && !before(eye, to, wall(-8.)));
+        let back = |[a, b]: [Vec3; 2]| [-b, -a];
+        assert!(before(-eye, -to, back(wall(4.))) && !before(-eye, -to, back(wall(-8.))));
+    }
 
     #[test]
     fn the_camera_is_in_a_pillar_or_it_is_not() {

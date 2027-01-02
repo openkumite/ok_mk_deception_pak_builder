@@ -401,7 +401,7 @@ pub struct View {
     lights: Vec<Lights>,
     scenery: Vec<Thing>,
     /// The meshes that are not seen from behind, and the planes they are in, where the first level has them.
-    sides: Vec<(u32, Vec<Vec4>)>,
+    sides: Vec<(u32, Vec<Vec4>, [Vec3; 2])>,
     /// The meshes of what is no wider than a pillar, and the room it takes.
     slim: Vec<(std::ops::Range<u32>, Vec3, Vec3)>,
     /// The meshes that are to be seen or not by the way the camera looks, and their objects.
@@ -805,7 +805,7 @@ impl View {
                     self.meshes.push(id);
                     self.walls.extend(wall.map(|n| (id, n)));
                     if !planes.is_empty() {
-                        self.sides.push((id, planes));
+                        self.sides.push((id, planes, stage::room(&points)));
                     }
                     if let Some(storm) = self.storm.as_mut().and_then(|s| s.of(tex)) {
                         storm.push((id, points.clone()));
@@ -1511,7 +1511,10 @@ impl View {
         // From within a pillar only slivers of it would be seen.
         let within = |(_, low, high): &&(_, Vec3, Vec3)| stage::within(eye + first, *low, *high);
         gone.extend(self.slim.iter().filter(within).flat_map(|s| s.0.clone()));
-        gone.extend(self.sides.iter().filter(|s| s.1.iter().all(|p| p.dot(from) <= 0.)).map(|s| s.0));
+        let to = self.center - eye;
+        let between = |room: &[Vec3; 2]| stage::before(eye + first, to, *room);
+        let behind = |planes: &[Vec4]| planes.iter().all(|p| p.dot(from) <= 0.);
+        gone.extend(self.sides.iter().filter(|s| behind(&s.1) && between(&s.2)).map(|s| s.0));
         let look = walls::Look::new(&self.arena, self.level, eye + origin, self.center - eye);
         gone.extend(self.walls.iter().filter(|w| !look.shows(&self.arena, w.1)).map(|w| w.0));
         // Who hangs right before the camera would be cut open by it.
