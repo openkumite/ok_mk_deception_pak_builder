@@ -9,18 +9,15 @@ use crate::{arms, extras, scenery, walls};
 
 /// What the program places, or shows only at times, in arenas whose scripts do not say so. It takes the same space as
 /// the ring.
-fn loose(id: &str, object: Option<u32>, name: &str, count: u32) -> bool {
-    if id == "thepit" || object.is_some_and(|n| arms::lies(id, n)) {
-        return false;
-    }
-    // The pieces of a fence, of the cells and of the blood are where the arena's middle is.
+fn loose(id: &str, object: Option<u32>) -> bool {
     matches!(
         (id, object),
-        ("lower_mines", Some(47..=50)) | ("darkprison", Some(152 | 153)) | ("slaughterhouse", Some(9))
-    ) || ["kon_z_", "dka_artifact", "yy_b_dock", "dka_claw"].iter().any(|s| name.starts_with(s))
-        || matches!(name, "bl_hole2" | "bl_thoraxe" | "good_warning" | "bad_warning" | "dka_gem")
-        || matches!(name, "cy_shadow" | "cp_bladed" | "yy_g_boat" | "st_bolt" | "st_electric" | "warhammer")
-        || name == "lm_rock1" && count < 150
+        // The pieces of a fence, of the cells and of the blood, a stone that falls, and what the Dragon King's claws hold.
+        ("lower_mines", Some(30 | 47..=50))
+            | ("darkprison", Some(152 | 153))
+            | ("slaughterhouse", Some(9))
+            | ("dka", Some(41..=46))
+    )
 }
 
 /// The number that the arena's script has for an object.
@@ -174,7 +171,7 @@ pub fn place(id: &str, models: &mut [ModelData], places: &[Vec3], ambient: [f32;
             let indices = all.get(first..first + p.count as usize).unwrap_or_default();
             let from = kept.len();
             if let (Some(&low), Some(&high), false) =
-                (indices.iter().min(), indices.iter().max(), gone || loose(id, object, name, p.count))
+                (indices.iter().min(), indices.iter().max(), gone || loose(id, object))
             {
                 let range = low as usize..high as usize + 1;
                 // The outer walls of the Dragon King's hall carry no light: they get what the rest of it has.
@@ -185,7 +182,7 @@ pub fn place(id: &str, models: &mut [ModelData], places: &[Vec3], ambient: [f32;
                 }
                 kept.extend_from_slice(indices);
             }
-            if let Some((to, turn)) = object.and_then(|n| arms::put(id, n)) {
+            if let Some((to, turn)) = object.and_then(|n| arms::put(id, n).or(scenery::put(id, n))) {
                 let turn = Quat::from_rotation_y(turn);
                 for &i in &kept[from..] {
                     // (its pieces share corners)
@@ -245,6 +242,8 @@ pub struct Storm {
     /// What gets the light.
     dark: Vec<(u32, Vec<Vertex>)>,
     pub bolts: Vec<(u32, Vec<Vertex>)>,
+    /// What runs along the fences with a bolt.
+    pub sparks: Vec<(u32, Vec<Vertex>)>,
     light: f32,
     /// Where the bolt is.
     way: Vec3,
@@ -271,6 +270,7 @@ impl Storm {
         match texture {
             "st_sky02" | "st_cloud" | "st_fire" => None,
             "st_lightning01" => Some(&mut self.bolts),
+            "st_electric" => Some(&mut self.sparks),
             _ => Some(&mut self.dark),
         }
     }

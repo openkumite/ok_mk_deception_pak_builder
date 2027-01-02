@@ -1,5 +1,6 @@
 //! What the arenas' scripts do with the scenery when a fight begins, by the numbers of the objects: which are not there
 //! on a level, and which move.
+use glam::Vec3;
 
 /// How an object moves, in a tick.
 #[derive(Clone, Copy, Debug)]
@@ -202,6 +203,11 @@ const BODIES: [[[f32; 3]; 4]; 3] = [
 /// The file of an object's frames, and how many it has: all fires are the same, but the portal has lightning.
 pub fn frames(arena: &str, object: Option<u32>) -> (&'static str, u32) {
     if arena == "portal" && object == Some(60) { ("portal/pt_bolt", 4) } else { ("gameart/singlefire", 16) }
+}
+
+/// Where the script puts an object that the disc has elsewhere, and its turn: the island's boat, out in the bay.
+pub fn put(arena: &str, object: u32) -> Option<(Vec3, f32)> {
+    (arena == "yinyang" && object == 180).then_some((Vec3::new(16., -0.5, 53.), 5.6))
 }
 
 /// The places of an object that the script puts up more than once, or none.

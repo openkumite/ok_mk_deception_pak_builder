@@ -1661,7 +1661,7 @@ impl View {
                 crate::sound::thunder(self.tick).play();
             }
             if !seen.bolt {
-                scene.meshes.retain(|m| storm.bolts.iter().all(|b| b.0 != *m));
+                scene.meshes.retain(|m| storm.bolts.iter().chain(&storm.sparks).all(|b| b.0 != *m));
             }
         }
         self.fx.draw(eye, self.center, &mut scene.meshes);
