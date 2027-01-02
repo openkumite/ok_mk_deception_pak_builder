@@ -22,6 +22,7 @@ use crate::moves::{self, Moves};
 use crate::shelf::{Kit, Shelf, twin};
 use crate::spar::{DUSK, Finisher, INTRO, Motion, Player, Spar};
 use crate::stage::{self, Storm};
+use crate::walls;
 
 struct Part {
     id: u32,
@@ -399,6 +400,8 @@ pub struct View {
     scenery: Vec<Thing>,
     /// The meshes that are not seen from behind, and the planes they are in, where the first level has them.
     sides: Vec<(u32, Vec<Vec4>)>,
+    /// The meshes that are to be seen or not by the way the camera looks, and their objects.
+    walls: Vec<(u32, u32)>,
     /// What stands in the arena beside its scenery.
     extras: Vec<Stands>,
     /// The pictures of what burns, by the file of its frames.
@@ -457,6 +460,7 @@ impl View {
             floors: vec![],
             scenery: vec![],
             sides: vec![],
+            walls: vec![],
             extras: vec![],
             arena: String::new(),
             lights: vec![],
@@ -763,6 +767,11 @@ impl View {
             } else {
                 Surface::Scenery
             };
+            // (what stands in for a wall comes and goes with the camera alone)
+            let instead = |n| walls::instead(&self.arena, n);
+            let there = |level| object.is_none_or(|n| instead(n) || !scenery::hidden(&self.arena, level, n));
+            let levels: Vec<_> = (0..self.floors.len()).map(there).collect();
+            let wall = object.filter(|n| ring && walls::changes(&self.arena, *n));
             let changes = object
                 .is_some_and(|n| scenery::night(&self.arena, n).is_some() || scenery::dark(&self.arena, n).is_some());
             let clear = p.texture.and_then(|i| model.images.get(i)).is_some_and(|t| stage::clear(&t.rgba));
@@ -775,34 +784,32 @@ impl View {
                 && stage::solid(tex)
                 && stage::stands(vertices, &self.ground.levels)
             {
-                let there = |level| object.is_none_or(|n| !scenery::hidden(&self.arena, level, n));
-                let levels: Vec<_> = (0..self.floors.len()).map(there).collect();
                 let travels = levels.len() > 1;
                 let moves = travels || self.storm.is_some();
                 for (points, indices, planes) in stage::sides(vertices, &local) {
                     let id = self.meshes.len() as u32;
                     ensure!(scene::mesh(id, material, surface, moves, &points, &indices), "Mesh rejected");
                     self.meshes.push(id);
+                    self.walls.extend(wall.map(|n| (id, n)));
+                    if !planes.is_empty() {
+                        self.sides.push((id, planes));
+                    }
                     if let Some(storm) = self.storm.as_mut().and_then(|s| s.of(tex)) {
                         storm.push((id, points.clone()));
                     }
                     if travels {
                         self.scenery.push(Thing { id, points, moves: vec![], levels: levels.clone(), night: None });
                     }
-                    if !planes.is_empty() {
-                        self.sides.push((id, planes));
-                    }
                 }
                 continue;
             }
             let id = self.meshes.len() as u32;
             let storm = self.storm.as_mut().filter(|_| ring && !rigid).and_then(|s| s.of(tex));
-            let there = |level| object.is_none_or(|n| !scenery::hidden(&self.arena, level, n));
-            let levels: Vec<_> = (0..self.floors.len()).map(there).collect();
             let travels = ring && !rigid && self.floors.len() > 1;
             let moves = moving || storm.is_some() || !does.is_empty() || travels;
             ensure!(scene::mesh(id, material, surface, moves, vertices, &local), "Mesh rejected");
             self.meshes.push(id);
+            self.walls.extend(wall.map(|n| (id, n)));
             if let Some(storm) = storm {
                 storm.push((id, vertices.to_vec()));
             }
@@ -1445,8 +1452,11 @@ impl View {
             gone.extend(stands.parts.iter().map(|p| p.0));
         }
         let origin = self.ground.levels[self.level].origin;
-        let from = (eye + origin - self.ground.levels[0].origin).extend(1.);
+        let first = origin - self.ground.levels[0].origin;
+        let from = (eye + first).extend(1.);
         gone.extend(self.sides.iter().filter(|s| s.1.iter().all(|p| p.dot(from) <= 0.)).map(|s| s.0));
+        let look = walls::Look::new(&self.arena, self.level, eye + origin, self.center - eye);
+        gone.extend(self.walls.iter().filter(|w| !look.shows(&self.arena, w.1)).map(|w| w.0));
         // Who hangs right before the camera would be cut open by it.
         let ahead = (self.center - eye).normalize_or(Vec3::NEG_Z);
         for stands in self.extras.iter().filter(|s| s.reach(origin, eye, ahead).is_some_and(|d| d < scene.clip[0])) {

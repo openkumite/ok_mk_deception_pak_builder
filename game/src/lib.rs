@@ -15,6 +15,7 @@ mod scenery;
 pub mod shelf;
 pub mod sound;
 pub mod stage;
+mod walls;
 use online::Online;
 use roster::{
     ARCADE, COLUMNS, EXIT, FIGHTERS, FREE, GALLERY, LADDER, MENU, Menu, ONLINE, PRACTICE, Page, STAGES, TEAMS, VERSUS,
