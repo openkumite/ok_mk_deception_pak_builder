@@ -402,6 +402,8 @@ pub struct View {
     scenery: Vec<Thing>,
     /// The meshes that are not seen from behind, and the planes they are in, where the first level has them.
     sides: Vec<(u32, Vec<Vec4>)>,
+    /// The meshes of what is no wider than a pillar, and the room it takes.
+    slim: Vec<(std::ops::Range<u32>, Vec3, Vec3)>,
     /// The meshes that are to be seen or not by the way the camera looks, and their objects.
     walls: Vec<(u32, u32)>,
     /// What stands in the arena beside its scenery.
@@ -464,6 +466,7 @@ impl View {
             floors: vec![],
             scenery: vec![],
             sides: vec![],
+            slim: vec![],
             walls: vec![],
             extras: vec![],
             broken: None,
@@ -781,6 +784,9 @@ impl View {
             let wall = object.filter(|n| ring && walls::changes(&self.arena, *n));
             let changes = object
                 .is_some_and(|n| scenery::night(&self.arena, n).is_some() || scenery::dark(&self.arena, n).is_some());
+            let slim = stage::slim(vertices).filter(|_| ring && !rigid && !moving && object.is_some());
+            let glass = object.is_some_and(|n| extras::glass(&self.arena, n));
+            let start = self.meshes.len() as u32;
             let clear = p.texture.and_then(|i| model.images.get(i)).is_some_and(|t| stage::clear(&t.rgba));
             if ring
                 && !rigid
@@ -811,12 +817,14 @@ impl View {
                             moves: vec![],
                             levels: levels.clone(),
                             night: None,
-                            glass: false,
+                            glass,
                         });
                     }
                 }
+                self.slim.extend(slim.map(|(low, high)| (start..self.meshes.len() as u32, low, high)));
                 continue;
             }
+            self.slim.extend(slim.map(|(low, high)| (start..start + 1, low, high)));
             let id = self.meshes.len() as u32;
             let storm = self.storm.as_mut().filter(|_| ring && !rigid).and_then(|s| s.of(tex));
             let travels = ring && !rigid && self.floors.len() > 1;
@@ -840,7 +848,6 @@ impl View {
                 let (points, moves) = (vertices.to_vec(), does.clone());
                 self.scenery.push(Thing { id, points, moves, levels: levels.clone(), night: Some(true), glass: false });
             }
-            let glass = object.is_some_and(|n| extras::glass(&self.arena, n));
             if ring && (!does.is_empty() || glass || travels || night.is_some() || dark.is_some()) {
                 let night = night.or(dark.map(|_| false));
                 self.scenery.push(Thing { id, points: vertices.to_vec(), moves: does, levels, night, glass });
@@ -1391,13 +1398,9 @@ impl View {
                 crate::sound::stamp().play();
                 self.fx.stamp(origin);
             }
-            let knocked = |p: &crate::spar::Player| {
-                let at = origin + crate::ring::world(p.pos, 0.) - extras::CASE.0;
-                matches!(p.motion, Motion::Fall | Motion::Launch) && at.with_y(0.).length() < extras::CASE.1
-            };
-            let shattered = self.arena == "beetlelair" && self.broken.is_none() && self.level == 0;
-            if shattered && game.round.ticks > 0 && game.round.players.iter().any(knocked) {
-                self.broken = Some(extras::Broken { at: extras::CASE.0, below: false, since: 0. });
+            let shattered = game.round.ground.levels[self.level].shattered();
+            if shattered && self.broken.is_none() {
+                self.broken = Some(extras::Broken { at: extras::CASE, below: false, since: 0. });
                 self.fx.glass(origin);
                 crate::sound::broken(&self.arena, false).into_iter().for_each(crate::sound::Call::play);
             }
@@ -1505,6 +1508,9 @@ impl View {
         let origin = self.ground.levels[self.level].origin;
         let first = origin - self.ground.levels[0].origin;
         let from = (eye + first).extend(1.);
+        // From within a pillar only slivers of it would be seen.
+        let within = |(_, low, high): &&(_, Vec3, Vec3)| stage::within(eye + first, *low, *high);
+        gone.extend(self.slim.iter().filter(within).flat_map(|s| s.0.clone()));
         gone.extend(self.sides.iter().filter(|s| s.1.iter().all(|p| p.dot(from) <= 0.)).map(|s| s.0));
         let look = walls::Look::new(&self.arena, self.level, eye + origin, self.center - eye);
         gone.extend(self.walls.iter().filter(|w| !look.shows(&self.arena, w.1)).map(|w| w.0));

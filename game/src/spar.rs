@@ -972,7 +972,11 @@ impl Round {
     }
 
     /// Puts everybody where a fight begins on this ground.
-    pub fn settle(&mut self, ground: Arc<Ground>) {
+    pub fn settle(&mut self, mut ground: Arc<Ground>) {
+        // What broke in the last round is whole again.
+        if ground.levels.iter().any(Level::shattered) {
+            Arc::make_mut(&mut ground).levels.iter_mut().for_each(|l| l.shatter(false));
+        }
         (self.ground, self.level, self.plunge) = (ground, 0, None);
         self.line_up();
         self.choose_foes();
@@ -1648,6 +1652,10 @@ impl Round {
             return;
         }
         self.ticks += 1;
+        let falls = |p: &Player| matches!(p.motion, Motion::Fall | Motion::Launch) && self.floor().shatters(p.pos);
+        if self.players.iter().any(falls) {
+            Arc::make_mut(&mut self.ground).levels[self.level].shatter(true);
+        }
         self.choose_foes();
         for (i, &pad) in pads.iter().enumerate().take(self.players.len()) {
             let p = self.players[i];

@@ -30,6 +30,20 @@ pub fn object(model: &ModelData, p: &Prim) -> Option<u32> {
     Some(n.parse::<u32>().ok()? + if beside { 1000 } else { 0 })
 }
 
+/// The room an object takes, if it is no wider than a pillar or a plinth.
+pub fn slim(vertices: &[Vertex]) -> Option<(Vec3, Vec3)> {
+    let (low, high) = vertices
+        .iter()
+        .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(a, b), v| (a.min(v.pos.into()), b.max(v.pos.into())));
+    ((high - low).with_y(0.).max_element() < 3.).then_some((low, high))
+}
+
+/// Whether the camera is in there, or so near that it would cut it open.
+pub fn within(eye: Vec3, low: Vec3, high: Vec3) -> bool {
+    let near = Vec3::splat(0.4);
+    eye.cmpgt(low - near).all() && eye.cmplt(high + near).all()
+}
+
 /// Whether it has holes to see through, such as a fence or leaves.
 pub fn clear(rgba: &[u8]) -> bool {
     rgba.as_chunks::<4>().0.iter().filter(|p| p[3] < 128).count() > rgba.len() / 400
@@ -261,6 +275,13 @@ impl Storm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_camera_is_in_a_pillar_or_it_is_not() {
+        let (low, high) = (Vec3::new(4., 0., 1.), Vec3::new(5., 8., 2.));
+        assert!(within(Vec3::new(4.5, 1.5, 1.5), low, high) && within(Vec3::new(3.7, 1.5, 1.5), low, high));
+        assert!(!within(Vec3::new(3., 1.5, 1.5), low, high) && !within(Vec3::new(4.5, 9., 1.5), low, high));
+    }
 
     #[test]
     fn a_wall_is_a_mesh_for_each_way_it_faces() {

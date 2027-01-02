@@ -34,9 +34,8 @@ pub enum Does {
     Shards(usize),
 }
 
-/// The glass case in the Beetle Lair: whoever is knocked down this near to it breaks it.
-// (1.75 on the disc, where nothing keeps them off it: here a body comes no nearer than 1.8)
-pub const CASE: (Vec3, f32) = (Vec3::new(-1., 0., 1.85), 1.95);
+/// The glass case in the Beetle Lair.
+pub const CASE: Vec3 = Vec3::new(-1., 0., 1.85);
 /// The objects that are its glass.
 pub fn glass(arena: &str, object: u32) -> bool {
     arena == "beetlelair" && matches!(object, 9..=11)
@@ -499,12 +498,10 @@ mod tests {
     #[test]
     fn the_glass_flies_off_and_comes_to_lie() {
         for (n, piece) in SHARDS.iter().enumerate() {
-            let at = |since| shard(n, &Broken { at: CASE.0, below: false, since }).w_axis.truncate();
-            assert!((at(0.).y - piece[0]).abs() < 1e-4 && at(0.).distance(CASE.0) < 1.6);
+            let at = |since| shard(n, &Broken { at: CASE, below: false, since }).w_axis.truncate();
+            assert!((at(0.).y - piece[0]).abs() < 1e-4 && at(0.).distance(CASE) < 1.6);
             assert_eq!((at(90.).y, at(90.)), (0.03, at(120.)));
         }
-        // A body can get as near as it takes.
-        assert!(CASE.1 * 1000. > ground::CASE * 1000. + ground::MARGIN + 50.);
         assert!(glass("beetlelair", 10) && !glass("beetlelair", 12) && !glass("portal", 10));
     }
 

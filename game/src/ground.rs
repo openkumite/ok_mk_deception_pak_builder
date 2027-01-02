@@ -81,6 +81,9 @@ pub struct Level {
     walls: Vec<Wall>,
     /// What stands on it: where, and how wide from its middle.
     things: Vec<(Vec2, f32)>,
+    /// Those of them that broke. Only glass does.
+    gone: Vec<(Vec2, f32)>,
+    glass: bool,
     /// Of a level without walls.
     radius: f32,
 }
@@ -93,12 +96,33 @@ impl Default for Level {
             apart: crate::ring::OPENING,
             walls: vec![],
             things: vec![],
+            gone: vec![],
+            glass: false,
             radius: 5090.,
         }
     }
 }
 
 impl Level {
+    /// Whether something of glass is so near that whoever is knocked down here goes through it.
+    pub fn shatters(&self, at: Vec2) -> bool {
+        self.glass && self.things.iter().any(|t| t.0.distance(at) < t.1 + MARGIN + 150.)
+    }
+
+    /// Whether that has happened.
+    pub fn shattered(&self) -> bool {
+        !self.gone.is_empty()
+    }
+
+    /// Breaks it, or puts it up again.
+    pub fn shatter(&mut self, breaks: bool) {
+        if breaks {
+            self.gone.append(&mut self.things);
+        } else {
+            self.things.append(&mut self.gone);
+        }
+    }
+
     /// Where somebody gets to who goes straight to a place, along the walls in between.
     pub fn keep(&self, from: Vec2, to: Vec2) -> Vec2 {
         self.within(from, to, MARGIN)
@@ -224,6 +248,8 @@ impl Ground {
                 apart: a.distance(b) * 1000.,
                 walls: closed(walls.filter(|w| w.a.distance(w.b) > 1.).collect()),
                 things: things.iter().filter(|_| n == 0).map(|t| (local(t.0, t.1), t.2 * 1000.)).collect(),
+                gone: vec![],
+                glass: id == "beetlelair" && n == 0,
                 radius,
             }
         };
@@ -305,6 +331,18 @@ mod tests {
         assert_eq!(level.touched(Vec2::new(4500., 2000.), 600.), Some((41, Vec2::X)));
         assert_eq!(level.touched(Vec2::ZERO, 600.), None);
         assert_eq!(Level::default().reach(Vec2::new(90., 0.), Vec2::X), 5000.);
+    }
+
+    #[test]
+    fn glass_is_in_the_way_until_it_breaks() {
+        let mut level = Level { things: vec![(Vec2::ZERO, 1350.)], glass: true, ..Level::default() };
+        let near = level.keep(Vec2::X * 3000., Vec2::X * 500.);
+        assert!(near.x > 1700. && level.shatters(near) && !level.shattered());
+        level.shatter(true);
+        assert!(level.shattered() && !level.shatters(near));
+        assert_eq!(level.keep(Vec2::X * 3000., Vec2::X * 500.), Vec2::X * 500.);
+        level.shatter(false);
+        assert!(level.shatters(near) && !level.shattered());
     }
 
     #[test]
