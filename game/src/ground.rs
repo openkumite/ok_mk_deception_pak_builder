@@ -6,6 +6,8 @@ use serde::Deserialize;
 
 /// How near a fighter's middle comes to a wall.
 pub const MARGIN: f32 = 450.;
+/// How wide the glass case of the beetles is, in metres.
+pub const CASE: f32 = 1.35;
 /// The numbers of the walls about a level. The others are of single things, or of finishing moves.
 const WALLS: std::ops::RangeInclusive<u32> = 31..=60;
 /// Two ends of walls nearer than this are one corner.
@@ -194,7 +196,7 @@ impl Ground {
         };
         // The case of the armor, the gem, the statues and the gate: measured in the pictures of them.
         let things: &[(f32, f32, f32)] = match id {
-            "beetlelair" => &[(-1., 1.85, 1.35)],
+            "beetlelair" => &[(-1., 1.85, CASE)],
             "reddragon" => &[(0., 0., 1.35)],
             "yinyang" => &[
                 (-8.4, -5.7, 0.5),

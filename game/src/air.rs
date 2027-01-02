@@ -147,6 +147,10 @@ const STAMPS: &[(&str, &[&str])] = &[(
     ],
 )];
 
+/// What flies when the glass case of the beetles breaks, and where.
+pub const GLASS: &[(&str, Vec3)] =
+    &[("glassbreak", Vec3::new(-0.8, 2., 1.99)), ("dust_small_gnd_pnd", Vec3::new(-1., 0.1, 1.9))];
+
 fn named(table: &'static [(&str, &[&'static str])], arena: &str) -> &'static [&'static str] {
     table.iter().find(|t| t.0 == arena).map_or(&[], |t| t.1)
 }
@@ -179,6 +183,7 @@ pub fn of(arena: &str, level: usize) -> impl Iterator<Item = (&'static str, Vec3
 /// Whether an arena uses an effect of its script at all: the others are not loaded.
 pub fn uses(arena: &str, effect: &str) -> bool {
     [LANDS, BREAKS, BURNS, STAMPS].iter().any(|t| named(t, arena).contains(&effect))
+        || arena == "beetlelair" && GLASS.iter().any(|g| g.0 == effect)
         || ALL.iter().any(|a| a.0 == arena && a.1.iter().any(|a| a.effect == effect))
 }
 
@@ -191,6 +196,7 @@ mod tests {
         assert_eq!((of("skytemple", 0).count(), of("skytemple", 2).count(), of("thepit", 0).count()), (8, 0, 0));
         assert!(of("skytemple", 1).all(|(_, at)| at.y < -40.));
         assert!(uses("hellsfoundry", "hf_smasher_steam_1_pfx") && !uses("courtyard", "gnd_pound_dust"));
+        assert!(uses("beetlelair", "glassbreak") && !uses("reddragon", "dust_small_gnd_pnd"));
         assert!(stamps("hellsfoundry").filter(|s| s.1.z < 0.).count() == 3);
     }
 }

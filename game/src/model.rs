@@ -373,6 +373,8 @@ struct Thing {
     levels: Vec<bool>,
     /// Only by night, or only by day.
     night: Option<bool>,
+    /// It is gone once it is broken.
+    glass: bool,
 }
 
 pub struct View {
@@ -749,7 +751,8 @@ impl View {
             let local: Vec<_> = indices.iter().map(|i| i - base).collect();
             let (mut material, soft_alpha) =
                 p.texture.and_then(|i| materials.get(i)).copied().unwrap_or((white, false));
-            let object = stage::object(&model, p).filter(|_| ring);
+            // (the pieces of what stands beside the scenery have numbers of their own)
+            let object = stage::object(&model, p).filter(|_| ring && !rigid);
             let does: Vec<_> = object.iter().flat_map(|n| scenery::moves(&self.arena, *n)).collect();
             let fades = does.iter().any(|d| matches!(d, Moving::Pulses(..) | Moving::Burns(_)));
             if does.iter().any(|d| matches!(d, Moving::Burns(_))) {
@@ -802,7 +805,14 @@ impl View {
                         storm.push((id, points.clone()));
                     }
                     if travels {
-                        self.scenery.push(Thing { id, points, moves: vec![], levels: levels.clone(), night: None });
+                        self.scenery.push(Thing {
+                            id,
+                            points,
+                            moves: vec![],
+                            levels: levels.clone(),
+                            night: None,
+                            glass: false,
+                        });
                     }
                 }
                 continue;
@@ -828,11 +838,12 @@ impl View {
                 ensure!(scene::mesh(id, material, surface, moves, vertices, &local), "Mesh rejected");
                 self.meshes.push(id);
                 let (points, moves) = (vertices.to_vec(), does.clone());
-                self.scenery.push(Thing { id, points, moves, levels: levels.clone(), night: Some(true) });
+                self.scenery.push(Thing { id, points, moves, levels: levels.clone(), night: Some(true), glass: false });
             }
-            if ring && (!does.is_empty() || travels || night.is_some() || dark.is_some()) {
+            let glass = object.is_some_and(|n| extras::glass(&self.arena, n));
+            if ring && (!does.is_empty() || glass || travels || night.is_some() || dark.is_some()) {
                 let night = night.or(dark.map(|_| false));
-                self.scenery.push(Thing { id, points: vertices.to_vec(), moves: does, levels, night });
+                self.scenery.push(Thing { id, points: vertices.to_vec(), moves: does, levels, night, glass });
             }
             let twin = twin(&model, tex);
             parts.push(Part { id, vertices: range, material, surface, indices: local, cap, twin });
@@ -1380,7 +1391,21 @@ impl View {
                 crate::sound::stamp().play();
                 self.fx.stamp(origin);
             }
+            let knocked = |p: &crate::spar::Player| {
+                let at = origin + crate::ring::world(p.pos, 0.) - extras::CASE.0;
+                matches!(p.motion, Motion::Fall | Motion::Launch) && at.with_y(0.).length() < extras::CASE.1
+            };
+            let shattered = self.arena == "beetlelair" && self.broken.is_none() && self.level == 0;
+            if shattered && game.round.ticks > 0 && game.round.players.iter().any(knocked) {
+                self.broken = Some(extras::Broken { at: extras::CASE.0, below: false, since: 0. });
+                self.fx.glass(origin);
+                crate::sound::broken(&self.arena, false).into_iter().for_each(crate::sound::Call::play);
+            }
             self.broken = match (&game.round.plunge, self.broken.take()) {
+                // It is whole again when the next round begins.
+                (_, Some(b)) if self.arena == "beetlelair" => {
+                    (game.round.ticks > 0).then_some(extras::Broken { since: b.since + steps as f32, ..b })
+                }
                 (Some(f), None) if f.through(&game.round.players[f.who]) => {
                     let at = origin + crate::ring::world(game.round.players[f.who].pos, 0.);
                     Some(extras::Broken { at, below: false, since: 0. })
@@ -1468,8 +1493,12 @@ impl View {
         scene.tick = self.tick;
         scene.meshes.clone_from(&self.meshes);
         let other = |of: Option<bool>| of.is_some_and(|n| n != night);
-        let mut gone: Vec<_> =
-            self.scenery.iter().filter(|t| !t.levels[self.level] || other(t.night)).map(|t| t.id).collect();
+        let mut gone: Vec<_> = self
+            .scenery
+            .iter()
+            .filter(|t| !t.levels[self.level] || other(t.night) || t.glass && self.broken.is_some())
+            .map(|t| t.id)
+            .collect();
         for stands in self.extras.iter().filter(|s| other(s.extra.night)) {
             gone.extend(stands.parts.iter().map(|p| p.0));
         }

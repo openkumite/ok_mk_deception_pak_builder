@@ -30,6 +30,58 @@ pub enum Does {
     Holes(bool),
     /// A board out of that hole.
     Splinters(u32),
+    /// A piece of the beetles' glass case.
+    Shards(usize),
+}
+
+/// The glass case in the Beetle Lair: whoever is knocked down this near to it breaks it.
+// (1.75 on the disc, where nothing keeps them off it: here a body comes no nearer than 1.8)
+pub const CASE: (Vec3, f32) = (Vec3::new(-1., 0., 1.85), 1.95);
+/// The objects that are its glass.
+pub fn glass(arena: &str, object: u32) -> bool {
+    arena == "beetlelair" && matches!(object, 9..=11)
+}
+
+/// Its pieces: how high each begins, how far out, how fast it goes up and out, and which way.
+const SHARDS: [[f32; 5]; 6] = [
+    [1.35, 0.05, 0.05, 0.035, PI / 3.],
+    [1.05, 0.1, 0., 0.04, -PI / 3.],
+    [1.15, 0.25, 0., 0.04, 0.],
+    [1.45, 0.15, 0.05, 0.03, -PI / 6.],
+    [1.45, 0.15, 0., 0.02, PI / 5.],
+    [0.25, 0.25, 0., 0.08, 0.],
+];
+/// The ticks until they have faded.
+const FADED: f32 = 128.;
+
+/// Leaves these corners of a model, round their middle.
+fn single(model: &mut ModelData, piece: std::ops::Range<usize>) {
+    let (low, high) = model.vertices[piece.clone()]
+        .iter()
+        .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(a, b), v| (a.min(v.pos.into()), b.max(v.pos.into())));
+    for (i, v) in model.vertices.iter_mut().enumerate() {
+        let pos = if piece.contains(&i) { Vec3::from(v.pos) - (low + high) * 0.5 } else { Vec3::ZERO };
+        v.pos = pos.into();
+    }
+}
+
+// shortcut: how they tumble is made by eye: the script leaves it to the program
+fn shard(n: usize, broken: &Broken) -> Mat4 {
+    let [high, from, up, out, way] = SHARDS[n];
+    let t = broken.since;
+    let side = Quat::from_rotation_y(way) * Vec3::X;
+    let y = high + up * t - 0.001 * t * t;
+    // It lies where it comes down.
+    let lands = (up + (up * up + 0.004 * high).sqrt()) / 0.002;
+    let t = t.min(lands);
+    let turn =
+        if y > 0.03 { Quat::from_euler(EulerRot::YXZ, way, t * 0.08, t * 0.05) } else { Quat::from_rotation_y(way) };
+    let size = (1. - (broken.since - 70.) / (FADED - 70.)).clamp(0., 1.);
+    Mat4::from_scale_rotation_translation(
+        Vec3::splat(size),
+        turn,
+        broken.at + side * (from + out * t) + Vec3::Y * y.max(0.03),
+    )
 }
 
 /// Where a floor broke, in metres from the arena's middle, whether that is seen from below now, and for how long.
@@ -124,6 +176,10 @@ pub const EXTRAS: &[Extra] = &[
 /// Those of an arena.
 pub fn of(arena: &str) -> Vec<Extra> {
     let mut all: Vec<_> = EXTRAS.iter().filter(|e| e.arena == arena).copied().collect();
+    if arena == "beetlelair" {
+        let add = |n| extra("beetlelair", "BUGGLASS", [0.; 3], [0., 0.], Does::Shards(n), None);
+        all.extend((0..SHARDS.len()).map(add));
+    }
     if arena == "slaughterhouse" {
         let mut add = |model, does| all.push(extra("slaughterhouse", model, [0.; 3], [0., 0.], does, None));
         add("SH_WOODHOLE", Does::Holes(false));
@@ -252,7 +308,17 @@ pub struct Stands {
 }
 
 impl Stands {
-    pub fn new(extra: Extra, model: ModelData, points: Vec<Vertex>, parts: Vec<(u32, std::ops::Range<usize>)>) -> Self {
+    pub fn new(
+        extra: Extra,
+        mut model: ModelData,
+        points: Vec<Vertex>,
+        parts: Vec<(u32, std::ops::Range<usize>)>,
+    ) -> Self {
+        if let Does::Shards(n) = extra.does {
+            // The model is all of the pieces: one of them, round its own middle. The script takes the last first.
+            let piece = parts.get(SHARDS.len() - 1 - n).map_or(0..0, |p| p.1.clone());
+            single(&mut model, piece);
+        }
         let name = match extra.does {
             Does::Plays(name, _) => name,
             Does::Patrols => "GUARDWALK",
@@ -334,6 +400,10 @@ impl Stands {
             },
             Does::Splinters(n) => match broken.filter(|b| b.since < 100.) {
                 Some(b) => splinter(n, b),
+                None => Mat4::from_scale(Vec3::ZERO),
+            },
+            Does::Shards(n) => match broken.filter(|b| b.since < FADED) {
+                Some(b) => shard(n, b),
                 None => Mat4::from_scale(Vec3::ZERO),
             },
             Does::Stamps => upright(Vec3::Y * stamping(stamp).0, turn),
@@ -424,6 +494,18 @@ mod tests {
         assert_eq!((stamping(100.).0, stamping(THERE)), (0., (HIGH, 0.)));
         assert!((trays(FILLED + GOES).0 - 1.).abs() < 1e-3 && trays(100).1 && !trays(FILLED).1);
         assert_eq!(of("hellsfoundry").len(), 20);
+    }
+
+    #[test]
+    fn the_glass_flies_off_and_comes_to_lie() {
+        for (n, piece) in SHARDS.iter().enumerate() {
+            let at = |since| shard(n, &Broken { at: CASE.0, below: false, since }).w_axis.truncate();
+            assert!((at(0.).y - piece[0]).abs() < 1e-4 && at(0.).distance(CASE.0) < 1.6);
+            assert_eq!((at(90.).y, at(90.)), (0.03, at(120.)));
+        }
+        // A body can get as near as it takes.
+        assert!(CASE.1 * 1000. > ground::CASE * 1000. + ground::MARGIN + 50.);
+        assert!(glass("beetlelair", 10) && !glass("beetlelair", 12) && !glass("portal", 10));
     }
 
     #[test]

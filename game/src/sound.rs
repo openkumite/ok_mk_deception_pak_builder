@@ -70,6 +70,8 @@ pub fn broken(arena: &str, down: bool) -> Vec<Call> {
     let ids: &[u32] = match (arena, down) {
         ("slaughterhouse", false) => &[342],
         ("slaughterhouse", true) => &[343, 344],
+        ("beetlelair", false) => &[168],
+        ("beetlelair", true) => &[165],
         ("reddragon", false) => &[302],
         ("reddragon", true) => &[306],
         _ => &[],

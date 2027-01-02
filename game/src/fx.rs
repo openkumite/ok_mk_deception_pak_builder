@@ -390,6 +390,13 @@ impl Fx {
         }
     }
 
+    /// The glass case of the beetles has broken.
+    pub fn glass(&mut self, origin: Vec3) {
+        for (name, at) in air::GLASS {
+            self.start(STAGE, name, At::Place(*at - origin), 1.);
+        }
+    }
+
     fn define(&mut self, owner: usize, name: &str, e: Effect, read: Read, paint: Paint) -> Result<()> {
         let sheet = if let Some(i) = self.sheets.iter().position(|s| s.file == e.file && s.add == e.add) {
             i
