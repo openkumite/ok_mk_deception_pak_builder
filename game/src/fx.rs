@@ -209,6 +209,8 @@ pub struct Fx {
     pub floor: Vec<[Vec3; 3]>,
     /// Ticks to the next lightning over the stage, below zero while it lasts.
     pub storm: i32,
+    /// The blood of whoever is crushed has been seen.
+    crushed: bool,
     /// No rain now: it is for the dark hours here.
     pub dry: bool,
 }
@@ -554,6 +556,13 @@ impl Fx {
                 self.start(i, "bdexfs", At::Place(crate::ring::world(h.pos, h.y)), 1.);
             }
         }
+        let crushed = round.plunge.as_ref().filter(|f| f.crush().is_some_and(|c| c >= 0.)).map(|f| f.who);
+        if let Some(who) = crushed.filter(|_| !self.crushed) {
+            let at = crate::ring::world(players[who].pos, 0.7);
+            self.start(who, "meatchunk", At::Place(at), LASTS);
+            (0..3).for_each(|n| self.fan(who, at + Vec3::Y * 0.3 * n as f32));
+        }
+        self.crushed = crushed.is_some();
         for (i, shot) in round.shots.iter().enumerate() {
             let Some(shot) = shot else { continue };
             let trail =

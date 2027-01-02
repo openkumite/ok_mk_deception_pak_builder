@@ -61,6 +61,10 @@ pub fn thunder(any: u32) -> Call {
     call(312 + any % 6, 0.5, None)
 }
 
+pub fn stamp() -> Call {
+    call(244, 0.6, None)
+}
+
 pub fn nightfall() -> Call {
     call(354, 0.6, None)
 }

@@ -41,6 +41,8 @@ pub struct Trap {
     facing: Vec2,
     /// Where the fall goes on, seen by another camera.
     next: Option<Next>,
+    /// So many ticks after they came down, something crushes them.
+    crush: Option<u32>,
 }
 
 /// The second half of a fall, always at the same place, in the arena's metres and ticks.
@@ -93,6 +95,7 @@ const DEATH: Trap = Trap {
     since: 0.,
     facing: Vec2::ZERO,
     next: None,
+    crush: None,
 };
 const DOWN: Trap =
     Trap { end: End::Level(1), up: 0.12, pull: 0.0045, out: 0.11, falls: FLAIL, lands: LAND, since: 45., ..DEATH };
@@ -148,6 +151,21 @@ pub const TRAPS: &[Trap] = &[
     Trap { arena: "dragonmountain", walls: (41, 41), ..DOWN },
     Trap { arena: "dragonmountain", level: 1, walls: (42, 42), end: End::Level(2), ..DOWN },
     Trap { arena: "hellsfoundry", walls: (43, 44), ..DOWN },
+    // They come to lie under the stamp.
+    Trap {
+        arena: "hellsfoundry",
+        level: 1,
+        walls: (41, 42),
+        bottom: 0.55,
+        up: 0.1,
+        pull: 0.006,
+        out: 0.105,
+        falls: BLOWN,
+        lands: Some("SHARED_GN_SMASHER_1"),
+        since: 67.,
+        crush: Some(100),
+        ..DEATH
+    },
     Trap { arena: "lostwarriors", walls: (42, 42), ..DOWN },
     Trap { arena: "lower_mines", walls: (41, 46), ..DOWN },
     Trap { arena: "lower_mines", level: 1, walls: (47, 48), bottom: -41., falls: FLAIL, ..DEATH },
@@ -199,6 +217,12 @@ pub struct Plunge {
 }
 
 impl Plunge {
+    /// How many ticks ago they were crushed, or will be.
+    pub fn crush(&self) -> Option<f32> {
+        let at = TRAPS[self.trap].crush?;
+        Some(self.down.map_or(f32::NEG_INFINITY, |down| (self.tick - down) as f32 - at as f32))
+    }
+
     /// How high the floor is that the camera sees.
     pub fn ground(&self) -> Option<f32> {
         let trap = &TRAPS[self.trap];
@@ -208,7 +232,7 @@ impl Plunge {
     /// Where the camera is and what it looks at, in the space of the level. `usual` is where it would be.
     pub fn view(&self, victim: &Player, usual: (Vec3, Vec3)) -> (Vec3, Vec3) {
         let trap = &TRAPS[self.trap];
-        let at = world(victim.pos, victim.drop + 0.9);
+        let at = world(victim.pos, victim.drop.max(if TRAPS[self.trap].crush.is_some() { 0. } else { -999. }) + 0.9);
         let way = world(self.way * 1000., 0.);
         let side = Vec3::new(-way.z, 0., way.x);
         if self.below {
@@ -352,6 +376,14 @@ impl Round {
     fn after(&mut self, f: &mut Plunge, down: u32) {
         let since = f.tick - down;
         if TRAPS[f.trap].end == End::Death {
+            if let Some(at) = TRAPS[f.trap].crush {
+                if since == at {
+                    // Nothing is left of them.
+                    self.players[f.who].drop = -9.;
+                }
+                self.plunge = (since < at + CLOSER).then_some(*f);
+                return;
+            }
             let rest = if TRAPS[f.trap].next.is_some() { CLOSER } else { REST };
             self.plunge = (since < rest).then_some(*f);
             return;
@@ -410,6 +442,22 @@ mod tests {
             p.kept = p.pos;
         }
         round
+    }
+
+    #[test]
+    fn the_stamp_crushes_who_falls_under_it() {
+        let mut r = round("hellsfoundry", 41.);
+        r.level = 1;
+        knock(&mut r);
+        let mut seen = false;
+        for _ in 0..600 {
+            wait(&mut r, 1, [0, 0]);
+            if let Some(c) = r.plunge.as_ref().and_then(|f| f.crush()) {
+                seen |= c == 0.;
+                assert!(c < 0. || r.players[1].drop < -5.);
+            }
+        }
+        assert!(seen && r.players[1].hp == 0 && r.plunge.is_none());
     }
 
     fn knock(r: &mut Round) {

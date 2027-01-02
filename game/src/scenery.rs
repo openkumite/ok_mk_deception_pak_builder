@@ -16,6 +16,10 @@ pub enum Moves {
     Burns(f32),
     /// Cloth that hangs, in the wind.
     Waves,
+    /// The belts of the foundry's trays, which go as those do.
+    Drives(f32),
+    /// The metal that fills them.
+    Pours,
 }
 
 type Objects = &'static [(u32, u32)];
@@ -140,6 +144,9 @@ const MOVING: &[(&str, Objects, Moves)] = &[
     ("dragonmountain", &[(20, 29), (110, 111)], Moves::Faces),
     ("dragonmountain", &[(1, 2)], Moves::Scrolls(0.0, -0.004)),
     ("dragonmountain", &[(31, 31)], Moves::Pulses(30, 50, 6.0)),
+    ("hellsfoundry", &[(20, 21)], Moves::Drives(0.017465)),
+    ("hellsfoundry", &[(28, 28)], Moves::Pours),
+    ("hellsfoundry", &[(28, 28)], Moves::Scrolls(0.005, 0.0)),
     ("hellsfoundry", &[(143, 145)], Moves::Scrolls(0.00175, 0.0)),
     ("hellsfoundry", &[(141, 141)], Moves::Scrolls(0.0025, 0.0)),
     ("hellsfoundry", &[(142, 142)], Moves::Scrolls(0.0015, 0.0)),
@@ -161,6 +168,7 @@ const MOVING: &[(&str, Objects, Moves)] = &[
     ("netherbelly", &[(12, 12)], Moves::Scrolls(0.0, 0.003)),
     ("netherbelly", &[(100, 100)], Moves::Pulses(30, 50, 6.0)),
     ("portal", &[(31, 32), (60, 60), (62, 62)], Moves::Faces),
+    ("portal", &[(60, 60)], Moves::Burns(0.15)),
     ("portal", &[(40, 40)], Moves::Scrolls(-0.003, -0.002)),
     ("portal", &[(42, 42)], Moves::Scrolls(0.0, 0.0015)),
     ("reddragon", &[(71, 76)], Moves::Faces),
@@ -183,6 +191,11 @@ const BODIES: [[[f32; 3]; 4]; 3] = [
     [[-26.7, -25.5, -10.5], [15.5, -25.5, 5.], [-20.757, -25.12, -1.153], [-16.39, -25.46, -1.7]],
     [[-10.8, -24.5, -16.7], [21.5, -24.5, -28.], [-24.9, -25.386, 2.76], [-14.74, -23.94, 1.03]],
 ];
+
+/// The file of an object's frames, and how many it has: all fires are the same, but the portal has lightning.
+pub fn frames(arena: &str, object: Option<u32>) -> (&'static str, u32) {
+    if arena == "portal" && object == Some(60) { ("portal/pt_bolt", 4) } else { ("gameart/singlefire", 16) }
+}
 
 /// The places of an object that the script puts up more than once, or none.
 pub fn copies(arena: &str, object: u32) -> Vec<[f32; 3]> {

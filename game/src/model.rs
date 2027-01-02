@@ -6,17 +6,17 @@ use crate::ground::{self, Ground, Lights, Told};
 use crate::ring::{self, world};
 use crate::scenery::{self, Moves as Moving};
 use anyhow::{Context, Result, anyhow, ensure};
-use glam::{Mat4, Quat, Vec2, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use kumite_assets::console::formats::gltf_model::{self, ModelData};
 use kumite_sdk::scene::{self, Filter, Light, Scene, Surface, Vertex};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::ops::Range;
 use std::sync::Arc;
 
 use crate::book::Book;
 use crate::catalog::{Archive, Asset, Item, cycle};
-use crate::extras::{self, EXTRAS, Stands};
+use crate::extras::{self, Stands};
 use crate::fx::{self, Fx, Hold, Piece};
 use crate::moves::{self, Moves};
 use crate::shelf::{Kit, Shelf, twin};
@@ -397,10 +397,12 @@ pub struct View {
     /// Of each level, if the pak has them.
     lights: Vec<Lights>,
     scenery: Vec<Thing>,
+    /// The meshes that are not seen from behind, and the planes they are in, where the first level has them.
+    sides: Vec<(u32, Vec<Vec4>)>,
     /// What stands in the arena beside its scenery.
     extras: Vec<Stands>,
-    /// The picture of all fires, when there is one.
-    fire: Option<u32>,
+    /// The pictures of what burns, by the file of its frames.
+    frames: HashMap<&'static str, u32>,
 }
 
 /// How many metres of a stage a finishing move leaves to see.
@@ -448,12 +450,13 @@ impl View {
             paused: false,
             steps: 0,
             fx: Fx::default(),
-            fire: None,
+            frames: HashMap::new(),
             storm: files.iter().any(|f| f.file.starts_with("skytemple/")).then(Storm::default),
             ground: Arc::default(),
             level: 0,
             floors: vec![],
             scenery: vec![],
+            sides: vec![],
             extras: vec![],
             arena: String::new(),
             lights: vec![],
@@ -503,12 +506,12 @@ impl View {
         };
         let mut view = Self::load(&parts, Framing::Ring)?;
         view.animated.clear();
-        for extra in EXTRAS.iter().filter(|e| e.arena == arena.name) {
+        for extra in extras::of(&arena.name) {
             let Some(asset) = arena.models.iter().find(|m| m.name == extra.model) else { continue };
             let model = Self::decode(asset)?;
             if let Some(mesh) = view.add(model, &mut Vec3::default(), &mut Vec3::default(), true, true)? {
                 let parts = mesh.parts.into_iter().map(|p| (p.id, p.vertices)).collect();
-                view.extras.push(Stands::new(*extra, mesh.model, mesh.points, parts));
+                view.extras.push(Stands::new(extra, mesh.model, mesh.points, parts));
             }
         }
         let shelf = Shelf::open(&crate::read)?;
@@ -645,18 +648,22 @@ impl View {
             .with_context(|| file.file.clone())
     }
 
-    /// The frames of the fire that all arenas share, four in a row.
-    fn fire(&mut self) -> Result<u32> {
-        if let Some(id) = self.fire {
-            return Ok(id);
+    /// Sixteen frames in one picture, four in a row: again from the first if there are fewer.
+    fn frames(&mut self, file: &'static str, count: u32) -> Result<u32> {
+        if let Some(id) = self.frames.get(file) {
+            return Ok(*id);
         }
-        let mut all = image::RgbaImage::new(256, 256);
+        let mut all = image::RgbaImage::new(0, 0);
         for n in 0..16 {
-            let one = image::load_from_memory(&crate::read(&format!("gameart/singlefire_{n:03}.png"))?)?;
-            image::imageops::replace(&mut all, &one, (n % 4 * 64).into(), (n / 4 * 64).into());
+            let one = image::load_from_memory(&crate::read(&format!("{file}_{:03}.png", n % count))?)?;
+            let (wide, high) = (one.width(), one.height());
+            if n == 0 {
+                all = image::RgbaImage::new(wide * 4, high * 4);
+            }
+            image::imageops::replace(&mut all, &one, (n % 4 * wide).into(), (n / 4 * high).into());
         }
-        let id = self.material([256, 256], &all)?;
-        self.fire = Some(id);
+        let id = self.material([all.width(), all.height()], &all)?;
+        self.frames.insert(file, id);
         Ok(id)
     }
 
@@ -738,7 +745,8 @@ impl View {
             let does: Vec<_> = object.iter().flat_map(|n| scenery::moves(&self.arena, *n)).collect();
             let fades = does.iter().any(|d| matches!(d, Moving::Pulses(..) | Moving::Burns(_)));
             if does.iter().any(|d| matches!(d, Moving::Burns(_))) {
-                material = self.fire()?;
+                let (file, count) = scenery::frames(&self.arena, object);
+                material = self.frames(file, count)?;
             }
             // What stands in an arena has its light worked out with its pose.
             let stands = ring && rigid;
@@ -755,6 +763,38 @@ impl View {
             } else {
                 Surface::Scenery
             };
+            let changes = object
+                .is_some_and(|n| scenery::night(&self.arena, n).is_some() || scenery::dark(&self.arena, n).is_some());
+            let clear = p.texture.and_then(|i| model.images.get(i)).is_some_and(|t| stage::clear(&t.rgba));
+            if ring
+                && !rigid
+                && !moving
+                && surface == Surface::Scenery
+                && does.is_empty()
+                && !(changes || clear)
+                && stage::solid(tex)
+                && stage::stands(vertices, &self.ground.levels)
+            {
+                let there = |level| object.is_none_or(|n| !scenery::hidden(&self.arena, level, n));
+                let levels: Vec<_> = (0..self.floors.len()).map(there).collect();
+                let travels = levels.len() > 1;
+                let moves = travels || self.storm.is_some();
+                for (points, indices, planes) in stage::sides(vertices, &local) {
+                    let id = self.meshes.len() as u32;
+                    ensure!(scene::mesh(id, material, surface, moves, &points, &indices), "Mesh rejected");
+                    self.meshes.push(id);
+                    if let Some(storm) = self.storm.as_mut().and_then(|s| s.of(tex)) {
+                        storm.push((id, points.clone()));
+                    }
+                    if travels {
+                        self.scenery.push(Thing { id, points, moves: vec![], levels: levels.clone(), night: None });
+                    }
+                    if !planes.is_empty() {
+                        self.sides.push((id, planes));
+                    }
+                }
+                continue;
+            }
             let id = self.meshes.len() as u32;
             let storm = self.storm.as_mut().filter(|_| ring && !rigid).and_then(|s| s.of(tex));
             let there = |level| object.is_none_or(|n| !scenery::hidden(&self.arena, level, n));
@@ -883,6 +923,17 @@ impl View {
                     Moving::Pulses(dark, lit, step) => {
                         let share = pulse(self.tick, dark, lit, step);
                         points.iter_mut().for_each(|p| p.color[3] *= share);
+                        continue;
+                    }
+                    Moving::Drives(u) => {
+                        let by = (extras::trays(self.tick).0 * 200. * u).fract();
+                        points.iter_mut().for_each(|p| p.uv[0] += by);
+                        continue;
+                    }
+                    Moving::Pours => {
+                        if !extras::trays(self.tick).1 {
+                            points.iter_mut().for_each(|p| p.pos = middle.into());
+                        }
                         continue;
                     }
                     Moving::Waves => {
@@ -1308,11 +1359,19 @@ impl View {
             let origin = self.ground.levels[self.level].origin;
             let fighters: Vec<_> =
                 (0..game.round.players.len()).map(|i| Actor::of(game, i).place().w_axis.truncate()).collect();
+            let crush = game.round.plunge.as_ref().and_then(|f| f.crush());
+            let stamp = crush.map_or_else(|| extras::stamp(self.tick), |c| c + extras::STAMP as f32);
+            if self.arena == "hellsfoundry"
+                && self.level == 1
+                && (0..steps).any(|n| stamp as i32 == (extras::STAMP + n) as i32)
+            {
+                crate::sound::stamp().play();
+            }
             for stands in &mut self.extras {
                 for _ in 0..steps {
                     stands.swing(&fighters, origin);
                 }
-                stands.show(self.tick, origin, self.lights.get(self.level));
+                stands.show(self.tick, stamp, origin, self.lights.get(self.level));
                 for (id, points) in &stands.parts {
                     scene::mesh_move(*id, &stands.points[points.clone()]);
                 }
@@ -1385,6 +1444,15 @@ impl View {
         for stands in self.extras.iter().filter(|s| other(s.extra.night)) {
             gone.extend(stands.parts.iter().map(|p| p.0));
         }
+        let origin = self.ground.levels[self.level].origin;
+        let from = (eye + origin - self.ground.levels[0].origin).extend(1.);
+        gone.extend(self.sides.iter().filter(|s| s.1.iter().all(|p| p.dot(from) <= 0.)).map(|s| s.0));
+        // Who hangs right before the camera would be cut open by it.
+        let ahead = (self.center - eye).normalize_or(Vec3::NEG_Z);
+        for stands in self.extras.iter().filter(|s| s.reach(origin, eye, ahead).is_some_and(|d| d < scene.clip[0])) {
+            gone.extend(stands.parts.iter().map(|p| p.0));
+        }
+        let gone: HashSet<u32> = gone.into_iter().collect();
         scene.meshes.retain(|id| !gone.contains(id));
         let spears: Vec<_> = (0..self.animated.len()).map(|i| spar.and_then(|game| self.spear(game, i, eye))).collect();
         for (i, line) in spears.iter().enumerate() {

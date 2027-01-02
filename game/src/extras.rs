@@ -20,6 +20,12 @@ pub enum Does {
     Hangs(f32),
     /// The rope itself.
     Ropes(f32),
+    /// In the foundry: a tray of metal of its row, the way the row goes, and how far that row is from the other.
+    Carries(usize, f32, f32),
+    /// A slab on its way to the stamp, or from it.
+    Rides(usize, bool),
+    /// The stamp.
+    Stamps,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -85,6 +91,60 @@ pub const EXTRAS: &[Extra] = &[
     extra("netherbelly", "ROPE", [0., 10., -6.], [0., 0.], ROPE, None),
     extra("netherbelly", "ROPE", [0., 10., 6.], [0., 0.], ROPE, None),
 ];
+
+/// Those of an arena.
+pub fn of(arena: &str) -> Vec<Extra> {
+    let mut all: Vec<_> = EXTRAS.iter().filter(|e| e.arena == arena).copied().collect();
+    if arena == "hellsfoundry" {
+        let mut add = |model, turn, does| all.push(extra("hellsfoundry", model, [0.; 3], [0., turn], does, None));
+        for n in 0..5 {
+            add("HF_TRAYFRAME", 0., Does::Carries(n, -1., 0.));
+            add("HF_TRAYFRAME", 0., Does::Carries(n, 1., 18.5));
+        }
+        for turn in [0., PI] {
+            add("HF_SMASHER", turn, Does::Stamps);
+            for n in 0..2 {
+                add("HF_SLAB", turn, Does::Rides(n, false));
+                add("HF_STAMPED", turn, Does::Rides(n, true));
+            }
+        }
+    }
+    all
+}
+
+/// The ticks of the foundry's trays: how long they stand to be filled, and how long they go on to the next place.
+const FILLED: u32 = 350;
+const GOES: u32 = 200;
+/// How far apart they are.
+const TRAYS: f32 = 9.202;
+
+/// How many places the trays have gone on, and whether metal pours now.
+pub fn trays(tick: u32) -> (f32, bool) {
+    let (n, t) = (tick / (FILLED + GOES), tick % (FILLED + GOES));
+    (n as f32 + t.saturating_sub(FILLED) as f32 / GOES as f32, (30..210).contains(&t))
+}
+
+/// The ticks between two stamps, and of one, from when it begins to fall.
+const STAMPED: u32 = 600;
+pub const STAMP: u32 = 15;
+/// It rises again, and the slabs go on, until they are in their place.
+const RISES: f32 = 135.;
+const LEAVES: f32 = 150.;
+const THERE: f32 = 270.;
+const HIGH: f32 = 21.;
+
+/// The tick of a stamp, or before it, below zero.
+pub fn stamp(tick: u32) -> f32 {
+    (tick % STAMPED) as f32 - 330.
+}
+
+/// How high the stamp is, and how many places the slabs have still to go.
+fn stamping(t: f32) -> (f32, f32) {
+    let fall = STAMP as f32;
+    let high = if t < fall { 1. - t.max(0.) / fall } else { ((t - RISES) / 112.).clamp(0., 1.) };
+    let left = if t < fall { 0. } else { 1. - ((t - LEAVES) / (THERE - LEAVES)).clamp(0., 1.) };
+    (high * HIGH, left)
+}
 
 /// How fast a guard walks and turns, in a tick.
 const PACE: f32 = 0.017;
@@ -158,7 +218,7 @@ impl Stands {
             Does::Plays(name, _) => name,
             Does::Patrols => "GUARDWALK",
             Does::Hangs(_) => "HANGMAN",
-            Does::Waves | Does::Ropes(_) => "-",
+            _ => "-",
         };
         let clip = model.clips.iter().find(|c| c.0.contains(name)).map(|c| c.1.clone());
         let clip = if extra.does == Does::Waves { Some(wind(&model)) } else { clip };
@@ -182,8 +242,19 @@ impl Stands {
         self.off = (self.off + self.speed).clamp_length_max(2.);
     }
 
+    /// How far before the camera the nearest of it is, of what is not to be cut open.
+    pub fn reach(&self, origin: Vec3, eye: Vec3, ahead: Vec3) -> Option<f32> {
+        if matches!(self.extra.does, Does::Carries(..) | Does::Stamps) {
+            return self.points.iter().map(|p| (Vec3::from(p.pos) - eye).dot(ahead)).min_by(f32::total_cmp);
+        }
+        let (Does::Hangs(long) | Does::Ropes(long)) = self.extra.does else { return None };
+        let low = self.extra.at - origin + Vec3::new(self.off.x, -long - 0.6, self.off.y);
+        Some((low - eye).dot(ahead) - 0.45)
+    }
+
     /// Puts its corners where they are at this tick, in the light of the level.
-    pub fn show(&mut self, tick: u32, origin: Vec3, light: Option<&Lights>) {
+    /// `stamp` is the tick of the foundry's stamp.
+    pub fn show(&mut self, tick: u32, stamp: f32, origin: Vec3, light: Option<&Lights>) {
         let Extra { at, turn, does, .. } = self.extra;
         let speed = if let Does::Plays(_, speed) = does { speed } else { 1. };
         let long = self.clip.as_ref().map_or(1., |c| c.duration.max(0.01));
@@ -205,6 +276,15 @@ impl Stands {
                 let low = self.model.vertices.iter().map(|v| v.pos[1]).fold(0., f32::min);
                 swung(long) * Mat4::from_scale(Vec3::new(1., long / low.abs().max(0.1), 1.))
             }
+            Does::Carries(n, way, off) => {
+                let gone = trays(tick).0 * way;
+                upright(Vec3::new(((n as f32 + gone).rem_euclid(5.) - 2.) * TRAYS, 0., off), turn)
+            }
+            Does::Stamps => upright(Vec3::Y * stamping(stamp).0, turn),
+            Does::Rides(n, stamped) => {
+                let places = n as f32 + stamping(stamp).1 - if stamped { 2. } else { 0. };
+                upright(Vec3::ZERO, turn) * Mat4::from_translation(Vec3::X * 15. * places)
+            }
             Does::Hangs(long) => {
                 // The rope ends at his neck.
                 let neck = self.model.joints.iter().position(|&n| self.model.nodes[n].name == "bone_0008");
@@ -218,12 +298,19 @@ impl Stands {
         };
         let place = Mat4::from_translation(-origin) * place;
         crate::model::pose(&self.model, &bones, &mut self.points, |_, _| true);
-        for p in &mut self.points {
+        for (p, v) in self.points.iter_mut().zip(&self.model.vertices) {
             p.pos = place.transform_point3(p.pos.into()).into();
             let up = place.transform_vector3(Vec3::from_slice(&p.normal)).normalize_or_zero();
             // (16: it takes the fog of a finishing move, as all of the stage)
             p.normal = up.extend(16.).into();
             let Some(light) = light else { continue };
+            // What is painted on the machines has its light, as the scenery.
+            if self.model.joints.is_empty() && v.color[..3] != [1.; 3] {
+                for ((c, v), a) in p.color.iter_mut().zip(v.color).zip(light.scenery) {
+                    *c = (2. * (v.max(0.).powf(1. / 2.2) + a)).min(1.);
+                }
+                continue;
+            }
             let mut all = Vec3::from(light.fighters);
             for l in &light.directed {
                 all += Vec3::new(l[0], l[1], l[2]) * up.dot(ground::toward(l[3], l[4])).max(0.);
@@ -253,6 +340,15 @@ mod tests {
                 last = at;
             }
         }
+    }
+
+    #[test]
+    fn a_slab_is_stamped_and_goes_on() {
+        // (the slab under the stamp is the first of those to come, then the last of those that go)
+        assert_eq!((stamping(-1.), stamping(15.)), ((HIGH, 0.), (0., 1.)));
+        assert_eq!((stamping(100.).0, stamping(THERE)), (0., (HIGH, 0.)));
+        assert!((trays(FILLED + GOES).0 - 1.).abs() < 1e-3 && trays(100).1 && !trays(FILLED).1);
+        assert_eq!(of("hellsfoundry").len(), 20);
     }
 
     #[test]

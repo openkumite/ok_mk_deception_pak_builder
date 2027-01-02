@@ -1,8 +1,9 @@
 //! The arenas as the disc has them, made fit to fight in, for this game and for others.
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec3, Vec4};
 use kumite_assets::console::formats::gltf_model::{self, ModelData, Prim};
 use kumite_sdk::scene::Vertex;
 
+use crate::ground::Level;
 use crate::scenery;
 
 /// What the program places, or shows only at times, in arenas whose scripts do not say so. It takes the same space as
@@ -27,6 +28,56 @@ pub fn object(model: &ModelData, p: &Prim) -> Option<u32> {
     // Models that are put up beside the scenery have numbers of their own.
     let beside = ["skytemple_banners", "kp_banners", "nb_lightbeams"].contains(&name);
     Some(n.parse::<u32>().ok()? + if beside { 1000 } else { 0 })
+}
+
+/// Whether it has holes to see through, such as a fence or leaves.
+pub fn clear(rgba: &[u8]) -> bool {
+    rgba.as_chunks::<4>().0.iter().filter(|p| p[3] < 128).count() > rgba.len() / 400
+}
+
+/// Whether it is as the disc has it: what a floor mirrors is modelled inside out.
+pub fn solid(texture: &str) -> bool {
+    !texture.contains("refl") || texture.contains("reflbowl")
+}
+
+/// Whether it is high enough, and so near to where they fight, that the camera can get behind it.
+pub fn stands(vertices: &[Vertex], levels: &[Level]) -> bool {
+    let first = levels.first().map_or(Vec3::ZERO, |l| l.origin);
+    levels.iter().any(|l| {
+        let near = vertices.iter().map(|v| Vec3::from(v.pos) + first - l.origin);
+        let near: Vec<_> = near.filter(|p| p.with_y(0.).length() < 24.).collect();
+        // (a level's floor is a little above or below its number)
+        near.iter().any(|p| p.y > 0.8) && near.iter().any(|p| p.y < 4.)
+    })
+}
+
+/// A mesh with its corners and indices, and the planes it is in: none for what lies flat.
+pub type Side = (Vec<Vertex>, Vec<u32>, Vec<Vec4>);
+
+/// Parts a mesh by the way it faces. The disc's walls have no backs: seen from behind they are not there.
+pub fn sides(vertices: &[Vertex], indices: &[u32]) -> Vec<Side> {
+    let mut all: [Side; 9] = Default::default();
+    let mut placed = vec![[u32::MAX; 9]; vertices.len()];
+    for t in indices.as_chunks::<3>().0 {
+        let [a, b, c] = t.map(|i| Vec3::from(vertices[i as usize].pos));
+        let out = (b - a).cross(c - a).normalize_or_zero();
+        let flat = out == Vec3::ZERO || out.y.abs() > 0.7;
+        let n = if flat { 8 } else { ((out.x.atan2(out.z) / std::f32::consts::FRAC_PI_4).round() as i32 & 7) as usize };
+        let side = &mut all[n];
+        for i in t {
+            let at = &mut placed[*i as usize][n];
+            if *at == u32::MAX {
+                *at = side.0.len() as u32;
+                side.0.push(vertices[*i as usize]);
+            }
+            side.1.push(*at);
+        }
+        let plane = out.extend(-out.dot(a));
+        if !flat && !side.2.iter().any(|p| p.abs_diff_eq(plane, 1e-3)) {
+            side.2.push(plane);
+        }
+    }
+    all.into_iter().filter(|s| !s.1.is_empty()).collect()
 }
 
 /// What is painted on the scenery and what the arena gives all of it, doubled as on the console, and at most full.
@@ -202,5 +253,29 @@ impl Storm {
             lay(*id, &points);
         }
         Seen { strikes, bolt }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wall_is_a_mesh_for_each_way_it_faces() {
+        // Two walls of a corner that share an edge, and the floor.
+        let at = [[0., 0., 0.], [0., 2., 0.], [3., 0., 0.], [3., 2., 0.], [0., 0., 3.], [0., 2., 3.]];
+        let points = at.map(|pos| Vertex { pos, ..Vertex::default() });
+        let all = sides(&points, &[0, 2, 3, 0, 3, 1, 0, 1, 5, 0, 5, 4, 0, 4, 2]);
+        assert_eq!(
+            all.iter().map(|s| (s.0.len(), s.1.len(), s.2.len())).collect::<Vec<_>>(),
+            [(4, 6, 1), (4, 6, 1), (3, 3, 0)]
+        );
+        let seen = |eye: Vec3| all.iter().filter(|s| s.2.iter().any(|p| p.dot(eye.extend(1.)) > 0.)).count();
+        assert_eq!(
+            (seen(Vec3::new(1., 1., 1.)), seen(Vec3::new(1., 1., -1.)), seen(Vec3::new(-1., 1., -1.))),
+            (2, 1, 0)
+        );
+        assert!(clear(&[[9, 9, 9, 0]; 9].concat()) && !clear(&[255; 64]));
+        assert!(solid("hf_wall") && solid("rd_reflbowla") && !solid("dp_showerrefl"));
     }
 }
