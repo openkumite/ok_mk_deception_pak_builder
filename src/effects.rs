@@ -721,9 +721,15 @@ const STAGES: [&str; 23] = [
     "thepit",
     "yinyang",
 ];
-const PLACES: [&str; 4] = ["skytemple", "thepit", "dka", "hellsfoundry"];
-const FALLS: [&str; 5] =
-    ["GN_AERIAL_2B_LOOP", "GN_SPIKE_LAND_1", "R_AIR_ROTATE_LOOP_2", "BF_DRAGON_SPIKE_LAND_1", "GN_SMASHER_1"];
+const PLACES: [&str; 5] = ["skytemple", "thepit", "dka", "hellsfoundry", "slaughterhouse"];
+const FALLS: [&str; 6] = [
+    "GN_AERIAL_2B_LOOP",
+    "GN_SPIKE_LAND_1",
+    "R_AIR_ROTATE_LOOP_2",
+    "BF_DRAGON_SPIKE_LAND_1",
+    "GN_SMASHER_1",
+    "R_KIPUPB_6",
+];
 
 pub fn convert(disc: &dyn DiscFile, out: &dyn Vfs) -> Result<()> {
     let [effects, pairs, shots, falls] = read(disc)?;

@@ -105,6 +105,7 @@ pub fn sides(vertices: &[Vertex], indices: &[u32]) -> Vec<Side> {
 }
 
 /// What is painted on the scenery and what the arena gives all of it, doubled as on the console, and at most full.
+/// (Not capped there, the sand of the island is all white, which it is not in the disc's own picture of it.)
 fn light(models: &mut [ModelData], ambient: [f32; 3]) {
     for v in models.iter_mut().filter(|m| m.joints.is_empty()).flat_map(|m| &mut m.vertices) {
         // Pure white is no painted light at all: skies, fires and glass.

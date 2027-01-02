@@ -83,6 +83,12 @@ pub fn smashed(arena: &str) -> Call {
     call(if arena == "beetlelair" { 168 } else { 307 }, 0.6, None)
 }
 
+/// The wheels of the slaughterhouse bite, tug and let go.
+pub fn grinds(n: u32) {
+    let ids: &[u32] = [&[349, 352][..], &[350, 352], &[348, 349, 351]][n.min(2) as usize];
+    ids.iter().for_each(|id| call(id, 0.7, None).play());
+}
+
 pub fn nightfall() -> Call {
     call(354, 0.6, None)
 }

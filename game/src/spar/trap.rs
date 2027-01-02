@@ -46,7 +46,28 @@ pub struct Trap {
     next: Option<Next>,
     /// So many ticks after they came down, something crushes them.
     crush: Option<u32>,
+    /// Or wheels draw in whoever is knocked toward them from before them.
+    pub jaws: Option<Jaws>,
 }
+
+/// Two wheels that turn against each other, in the arena's metres.
+#[derive(Debug)]
+pub struct Jaws {
+    /// The middle of the place before them, and half its size.
+    middle: Vec2,
+    half: Vec2,
+    /// The way to them, and the gap between them.
+    way: Vec2,
+    gap: Vec2,
+}
+
+/// How fast they fly there, and how far up in all.
+const DRAWN: f32 = 0.16;
+const LIFTED: f32 = 1.25;
+/// The wheels jam, tug and jam again, then it is over.
+const JAMS: u32 = 80;
+const TUGS: u32 = 5;
+const SPAT: u32 = 240;
 
 /// The second half of a fall, always at the same place, in the arena's metres and ticks.
 #[derive(Debug)]
@@ -100,6 +121,7 @@ const DEATH: Trap = Trap {
     facing: Vec2::ZERO,
     next: None,
     crush: None,
+    jaws: None,
 };
 const DOWN: Trap =
     Trap { end: End::Level(1), up: 0.12, pull: 0.0045, out: 0.11, falls: FLAIL, lands: LAND, since: 45., ..DEATH };
@@ -178,6 +200,19 @@ pub const TRAPS: &[Trap] = &[
     Trap { arena: "beetlelair", walls: (44, 44), ..DOWN },
     // The floors of these two break.
     Trap { arena: "slaughterhouse", floor: Some((0., 7.5)), up: 0.18, pull: 0.005, out: 0.01, ..DOWN },
+    Trap {
+        arena: "slaughterhouse",
+        level: 1,
+        falls: "SHARED_R_KIPUPB_6",
+        lands: Some("SHARED_R_KIPUPB_6"),
+        jaws: Some(Jaws {
+            middle: Vec2::new(0., 10.),
+            half: Vec2::new(3.24, 3.65),
+            way: Vec2::Y,
+            gap: Vec2::new(0., 14.24),
+        }),
+        ..DEATH
+    },
     Trap { arena: "reddragon", floor: Some((5., 9.5)), up: 0.18, pull: 0.005, out: 0.01, ..DOWN },
 ];
 
@@ -226,8 +261,39 @@ pub struct Plunge {
 impl Plunge {
     /// How many ticks ago they were crushed, or will be.
     pub fn crush(&self) -> Option<f32> {
+        if TRAPS[self.trap].jaws.is_some() {
+            return Some(self.tick as f32 - self.jammed(2) as f32);
+        }
         let at = TRAPS[self.trap].crush?;
         Some(self.down.map_or(f32::NEG_INFINITY, |down| (self.tick - down) as f32 - at as f32))
+    }
+
+    /// The tick when the wheels jam for the first or the second time, or let go.
+    fn jammed(&self, n: u32) -> u32 {
+        (self.out / DRAWN).ceil() as u32 + n * JAMS + n.min(1) * TUGS
+    }
+
+    /// How fast the wheels turn that have somebody between them.
+    pub fn grinds(&self) -> Option<f32> {
+        TRAPS[self.trap].jaws.as_ref()?;
+        let t = self.tick;
+        Some(match t {
+            _ if t < self.jammed(0) => 0.15,
+            _ if t < self.jammed(0) + JAMS => -0.002,
+            _ if t < self.jammed(1) => 0.2,
+            _ if t < self.jammed(2) => -0.002,
+            _ => 0.22,
+        })
+    }
+
+    /// Whether they bite now.
+    pub fn bites(&self) -> bool {
+        TRAPS[self.trap].jaws.is_some() && (0..3).any(|n| self.tick == self.jammed(n))
+    }
+
+    /// Where they have whoever it is.
+    pub fn jaws(&self) -> Vec3 {
+        world(self.edge + self.way * self.out * 1000., LIFTED)
     }
 
     /// Whether they have gone through a floor.
@@ -254,6 +320,12 @@ impl Plunge {
     /// Where the camera is and what it looks at, in the space of the level. `usual` is where it would be.
     pub fn view(&self, victim: &Player, usual: (Vec3, Vec3)) -> (Vec3, Vec3) {
         let trap = &TRAPS[self.trap];
+        if let Some(jaws) = &trap.jaws {
+            let at = self.jaws() + Vec3::Y * 0.5;
+            let (way, side) = (world(jaws.way * 1000., 0.), world(jaws.way.perp() * 1000., 0.));
+            let share = ease(self.tick as f32 / self.jammed(0).max(1) as f32);
+            return (usual.0.lerp(at - way * 5.5 + side * 2. + Vec3::Y * 0.4, share), usual.1.lerp(at, share));
+        }
         let at = world(victim.pos, victim.drop.max(if TRAPS[self.trap].crush.is_some() { 0. } else { -999. }) + 0.9);
         let way = world(self.way * 1000., 0.);
         let side = Vec3::new(-way.z, 0., way.x);
@@ -306,6 +378,11 @@ impl Round {
                 if p.speed.abs() < 40 {
                     return None;
                 }
+                if let Some(jaws) = &trap.jaws {
+                    let at = p.pos * 0.001 + Vec2::new(level.origin.x, level.origin.z);
+                    let near = (at - jaws.middle).abs().cmple(jaws.half).all() && way.dot(jaws.way) > 0.4;
+                    return near.then(|| (who, n, (jaws.gap - at).normalize_or(jaws.way)));
+                }
                 let out = if trap.radius > 0. {
                     (p.pos.length() > trap.radius * 1000.).then(|| p.pos.normalize_or(way))
                 } else {
@@ -321,8 +398,11 @@ impl Round {
             End::Level(n) => self.ground.levels.get(n).map_or(floor, |l| l.origin.y - height),
             End::Death => floor,
         };
-        let (speed, out) = (TRAPS[trap].up, TRAPS[trap].out);
         let edge = self.players[who].pos;
+        let (speed, mut out) = (TRAPS[trap].up, TRAPS[trap].out);
+        if let Some(jaws) = &TRAPS[trap].jaws {
+            out = (edge * 0.001 + Vec2::new(level.origin.x, level.origin.z)).distance(jaws.gap);
+        }
         self.plunge =
             Some(Plunge { who, trap, tick: 0, edge, way, speed, out, floor, below: false, cut: 0, down: None });
         self.shots.fill(None);
@@ -347,6 +427,11 @@ impl Round {
             p.frame += 1;
             p.last_hit += 1;
             p.trail = p.trail.saturating_sub(1).max(p.hp);
+        }
+        if trap.jaws.is_some() {
+            self.ground_up(&f);
+            self.plunge = (f.tick < f.jammed(2) + SPAT).then_some(f);
+            return true;
         }
         if let Some(down) = f.down {
             self.after(&mut f, down);
@@ -400,6 +485,32 @@ impl Round {
         }
         self.plunge = Some(f);
         true
+    }
+
+    /// The next tick between the wheels.
+    fn ground_up(&mut self, f: &Plunge) {
+        let (victim, t) = (&mut self.players[f.who], f.tick);
+        let share = (t as f32 / f.jammed(0).max(1) as f32).min(1.);
+        victim.pos = f.edge + f.way * (f.out * 1000. * share);
+        victim.drop = LIFTED * share;
+        // They hardly move there, until the wheels tug at them.
+        let (first, tug) = (f.jammed(0), f.jammed(0) + JAMS);
+        let frame = t.min(first) + (t.clamp(first, tug) - first) / 10 + t.saturating_sub(tug) * 5 / 2;
+        victim.frame = frame;
+        if f.bites() {
+            let last = t == f.jammed(2);
+            crate::sound::grinds(if last { 2 } else { u32::from(t != first) });
+            kumite_sdk::rumble(f.who as u8, 0.8, 0.3);
+            victim.last_hit = 0;
+            if last {
+                victim.hp = 0;
+                victim.set(Motion::Crash);
+            }
+        }
+        if t >= f.jammed(2) {
+            // Nothing is left of them.
+            victim.drop = -9.;
+        }
     }
 
     /// Everybody is on another level now. Only who fell is to be seen, until the others come after them.
@@ -497,6 +608,39 @@ mod tests {
             }
         }
         assert!(seen && r.players[1].hp == 0 && r.plunge.is_none());
+    }
+
+    #[test]
+    fn the_wheels_take_whoever_is_knocked_toward_them() {
+        for (turn, goes) in [(1., true), (-1., false)] {
+            let mut r = round("slaughterhouse", 33.);
+            r.level = 1;
+            for (p, z) in r.players.iter_mut().zip([8000., 9000.]) {
+                (p.pos, p.axis) = (Vec2::new(0., z), Vec2::Y * turn);
+                p.kept = p.pos;
+            }
+            let p = &mut r.players[1];
+            p.set(Motion::Fall);
+            p.speed = 120;
+            r.trapped();
+            assert_eq!(r.plunge.is_some(), goes);
+            if let Some(f) = &r.plunge {
+                // Seen from before the wheels, not from within.
+                let f = Plunge { tick: 90, ..*f };
+                let (eye, at) = f.view(&r.players[1], (Vec3::ZERO, Vec3::ZERO));
+                assert!((5. ..7.).contains(&eye.distance(at)) && eye.length() < at.length());
+            }
+            let (mut bites, mut ticks) = (0, 0);
+            while r.plunge.is_some() && ticks < 900 {
+                r.plunging();
+                bites += usize::from(r.plunge.as_ref().is_some_and(|f| f.bites()));
+                ticks += 1;
+                if ticks == 60 {
+                    assert!((r.players[1].pos.y - 14_240.).abs() < 1. && r.players[1].drop == LIFTED);
+                }
+            }
+            assert_eq!((bites, r.players[1].hp), if goes { (3, 0) } else { (0, 100) });
+        }
     }
 
     #[test]

@@ -412,6 +412,8 @@ pub struct View {
     extras: Vec<Stands>,
     /// The floor that broke last.
     broken: Option<extras::Broken>,
+    /// How far the wheels of the grinder have turned.
+    wheels: f32,
     /// Something of glass that broke.
     smashed: Option<extras::Broken>,
     /// The pictures of what burns, by the file of its frames.
@@ -474,6 +476,7 @@ impl View {
             walls: vec![],
             extras: vec![],
             broken: None,
+            wheels: 0.,
             smashed: None,
             arena: String::new(),
             lights: vec![],
@@ -997,6 +1000,7 @@ impl View {
                         let by = Vec3::new(x, y, z) * self.tick as f32;
                         Quat::from_euler(glam::EulerRot::XYZ, by.x, by.y, by.z)
                     }
+                    Moving::Grinds(way) => Quat::from_rotation_y(self.wheels * way),
                     Moving::Faces => {
                         // The picture lies in the plane it was made in: from across that to the camera.
                         let size = high - low;
@@ -1421,6 +1425,8 @@ impl View {
                 crate::sound::stamp().play();
                 self.fx.stamp(origin);
             }
+            let grinds = game.round.plunge.as_ref().and_then(|f| f.grinds());
+            self.wheels = (self.wheels + grinds.unwrap_or(0.05) * steps as f32) % std::f32::consts::TAU;
             let shattered = game.round.ground.levels[self.level].shattered();
             if shattered && self.smashed.is_none() {
                 let falls = |p: &&crate::spar::Player| matches!(p.motion, Motion::Fall | Motion::Launch);

@@ -127,6 +127,9 @@ const LANDS: &[(&str, &[&str])] = &[
     ("yinyang", &["small_splash"]),
 ];
 
+/// What flies out of the slaughterhouse's wheels.
+pub const CHUNKS: &str = "sh_grinder_crush_chunks";
+
 /// What breaks as they go through a floor.
 const BREAKS: &[(&str, &[&str])] = &[("reddragon", &["floorblast", "floor_up_blast"])];
 
@@ -189,6 +192,7 @@ pub fn of(arena: &str, level: usize) -> impl Iterator<Item = (&'static str, Vec3
 /// Whether an arena uses an effect of its script at all: the others are not loaded.
 pub fn uses(arena: &str, effect: &str) -> bool {
     [LANDS, BREAKS, BURNS, STAMPS].iter().any(|t| named(t, arena).contains(&effect))
+        || arena == "slaughterhouse" && effect == CHUNKS
         || glass(arena).iter().any(|g| g.0 == effect)
         || ALL.iter().any(|a| a.0 == arena && a.1.iter().any(|a| a.effect == effect))
 }

@@ -807,6 +807,9 @@ impl Moves {
             let since = TRAPS.get(p.reaction).filter(|_| motion == Motion::Crash).map_or(0., |t| t.since);
             t = ((frame as f32 + since) / 60.).min(dur);
         }
+        if motion == Motion::Plunge && TRAPS.get(p.reaction).is_some_and(|t| t.jaws.is_some()) {
+            t = (frame as f32 / 60.).min(dur);
+        }
         if motion == Motion::Win {
             t = (frame as f32 / 60. * self.book.victory.rate).min(dur);
         }

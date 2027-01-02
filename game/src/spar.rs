@@ -2023,7 +2023,7 @@ impl Spar {
                 if p.motion != Motion::Crash {
                     p.hp = p.hp.max(1);
                 }
-                if p.last_hit > 100 || p.hp == 1 && p.last_hit > 45 {
+                if self.round.plunge.is_none() && (p.last_hit > 100 || p.hp == 1 && p.last_hit > 45) {
                     p.hp = 100;
                     p.trail = 100;
                     p.breakers = 3;

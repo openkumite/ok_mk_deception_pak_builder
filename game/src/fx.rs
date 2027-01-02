@@ -654,7 +654,8 @@ impl Fx {
         }
         let crushed = round.plunge.as_ref().filter(|f| f.crush().is_some_and(|c| c >= 0.)).map(|f| f.who);
         if let Some(who) = crushed.filter(|_| !self.crushed) {
-            let at = crate::ring::world(players[who].pos, 0.7);
+            let jaws = round.plunge.as_ref().filter(|f| f.grinds().is_some()).map(|f| f.jaws());
+            let at = jaws.unwrap_or(crate::ring::world(players[who].pos, 0.7));
             self.start(who, "meatchunk", At::Place(at), LASTS);
             (0..3).for_each(|n| self.fan(who, at + Vec3::Y * 0.3 * n as f32));
         }
@@ -682,6 +683,10 @@ impl Fx {
             return;
         };
         let arena = self.arena.clone();
+        if f.bites() {
+            self.start(STAGE, air::CHUNKS, At::Place(f.jaws()), 1.);
+            (0..3).for_each(|n| self.fan(f.who, f.jaws() + Vec3::Y * 0.3 * n as f32));
+        }
         let p = &round.players[f.who];
         let at = At::Place(crate::ring::world(p.pos, p.drop.max(0.)));
         if f.through(p) && !self.fell.1 {

@@ -16,6 +16,8 @@ pub enum Moves {
     Burns(f32),
     /// Cloth that hangs, in the wind.
     Waves,
+    /// A wheel of the slaughterhouse's grinder, upright, this way round.
+    Grinds(f32),
     /// The belts of the foundry's trays, which go as those do.
     Drives(f32),
     /// The metal that fills them.
@@ -178,6 +180,11 @@ const MOVING: &[(&str, Objects, Moves)] = &[
     ("reddragon", &[(1, 1)], Moves::Scrolls(0.00035, 0.0)),
     ("reddragon", &[(125, 127)], Moves::Turns(0.0, -0.019992, 0.0)),
     ("reddragon", &[(128, 130)], Moves::Turns(0.0, 0.01, 0.0)),
+    ("slaughterhouse", &[(1, 1)], Moves::Grinds(1.0)),
+    ("slaughterhouse", &[(2, 2)], Moves::Grinds(-1.0)),
+    ("slaughterhouse", &[(10, 10)], Moves::Turns(0.0, 0.0, -0.03)),
+    ("slaughterhouse", &[(11, 11)], Moves::Turns(0.0, 0.0, 0.03)),
+    ("slaughterhouse", &[(21, 21)], Moves::Pulses(30, 50, 6.0)),
     ("slaughterhouse", &[(5, 5)], Moves::Scrolls(0.0, 0.001)),
     ("slaughterhouse", &[(6, 6)], Moves::Scrolls(0.0, -0.04)),
     ("slaughterhouse", &[(50, 73), (76, 88)], Moves::Faces),
