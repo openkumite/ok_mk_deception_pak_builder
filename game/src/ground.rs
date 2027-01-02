@@ -6,8 +6,6 @@ use serde::Deserialize;
 
 /// How near a fighter's middle comes to a wall.
 pub const MARGIN: f32 = 450.;
-/// How wide the glass case of the beetles is, in metres.
-pub const CASE: f32 = 1.35;
 /// The numbers of the walls about a level. The others are of single things, or of finishing moves.
 const WALLS: std::ops::RangeInclusive<u32> = 31..=60;
 /// Two ends of walls nearer than this are one corner.
@@ -23,6 +21,8 @@ pub struct Told {
     levels: Vec<[f32; 6]>,
     /// The number, both ends, the lowest and the highest.
     walls: Vec<[f32; 7]>,
+    /// What stands there by itself: the number, its middle, its radius, its foot and its top.
+    posts: Vec<[f32; 6]>,
     /// Of each level.
     pub lights: Vec<Lights>,
 }
@@ -163,11 +163,6 @@ impl Level {
 
     /// How far it is to what stops somebody who goes that way.
     pub fn reach(&self, from: Vec2, way: Vec2) -> f32 {
-        if self.walls.is_empty() {
-            let along = from.dot(way);
-            let inside = self.radius * self.radius - (from - way * along).length_squared();
-            return (inside.max(0.).sqrt() - along).max(0.);
-        }
         let far = 100_000.;
         let things = self.things.iter().filter_map(|(at, size)| {
             let along = (at - from).dot(way);
@@ -175,6 +170,11 @@ impl Level {
             (along > 0. && aside < *size).then_some(along - size)
         });
         let things = things.fold(far, f32::min).max(0.);
+        if self.walls.is_empty() {
+            let along = from.dot(way);
+            let inside = self.radius * self.radius - (from - way * along).length_squared();
+            return (inside.max(0.).sqrt() - along).max(0.).min(things);
+        }
         let shares = self.walls.iter().filter_map(|w| w.crossed(from, from + way * far));
         (shares.fold(1., f32::min) * far).min(things)
     }
@@ -229,20 +229,6 @@ impl Ground {
             "reddragon" => 14_600.,
             _ => 10_000.,
         };
-        // The case of the armor, the gem, the statues and the gate: measured in the pictures of them.
-        let things: &[(f32, f32, f32)] = match id {
-            "beetlelair" => &[(-1., 1.85, CASE)],
-            "reddragon" => &[(0., 0., 1.35)],
-            "yinyang" => &[
-                (-8.4, -5.7, 0.5),
-                (6.3, -7.4, 0.5),
-                (-4.9, 5.7, 0.5),
-                (10.8, 1.2, 0.5),
-                (6.2, 0., 0.4),
-                (-5.9, 0., 0.4),
-            ],
-            _ => &[],
-        };
         let of = |low: f32| {
             let far = |l: &[f32; 6]| (l[0] - low).abs();
             (0..told.levels.len()).min_by(|a, b| far(&told.levels[*a]).total_cmp(&far(&told.levels[*b])))
@@ -258,7 +244,13 @@ impl Ground {
                 axis: (b - a).normalize_or(Vec2::X),
                 apart: a.distance(b) * 1000.,
                 walls: closed(walls.filter(|w| w.a.distance(w.b) > 1.).collect()),
-                things: things.iter().filter(|_| n == 0).map(|t| (local(t.0, t.1), t.2 * 1000.)).collect(),
+                // (some go through more than one level; one is before the wall that breaks, which it would close)
+                things: (told
+                    .posts
+                    .iter()
+                    .filter(|p| (id, p[0]) != ("beetlelair", 66.) && p[4] < l[0] + 1. && p[5] > l[0] + 1.))
+                .map(|p| (local(p[1], p[2]), p[3] * 1000.))
+                .collect(),
                 gone: vec![],
                 glass: matches!(id, "beetlelair" | "reddragon") && n == 0,
                 radius,
@@ -321,7 +313,7 @@ mod tests {
             [32., -9., 0., 9., 0., -20., -16.],
         ];
         let levels = vec![[0., -1.5, 0., 1.5, 0., 1.6], [-20., 1.5, 8., -1.5, 8., 1.6]];
-        Ground::new("room", &Told { levels, walls, lights: vec![] })
+        Ground::new("room", &Told { levels, walls, ..Told::default() })
     }
 
     #[test]
@@ -354,6 +346,18 @@ mod tests {
         assert_eq!(level.keep(Vec2::X * 3000., Vec2::X * 500.), Vec2::X * 500.);
         level.shatter(false);
         assert!(level.shatters(near) && !level.shattered());
+    }
+
+    #[test]
+    fn what_stands_on_a_level_is_in_the_way() {
+        let posts = vec![[161., 2., 0., 1., -7., -1.], [162., 0., 3., 0.5, -7., 9.]];
+        let levels = vec![[0., -1., 0., 1., 0., 0.], [-7., -1., 0., 1., 0., 0.]];
+        let ground = Ground::new("room", &Told { levels, posts, ..Told::default() });
+        assert_eq!([0, 1].map(|n: usize| ground.levels[n].things.len()), [1, 2]);
+        let at = ground.levels[1].keep(Vec2::ZERO, Vec2::X * 900.);
+        assert!((at.x - 550.).abs() < 1., "{at}");
+        assert_eq!(ground.levels[1].reach(Vec2::ZERO, Vec2::X), 1000.);
+        assert_eq!(ground.levels[0].keep(Vec2::ZERO, Vec2::X * 900.), Vec2::X * 900.);
     }
 
     #[test]

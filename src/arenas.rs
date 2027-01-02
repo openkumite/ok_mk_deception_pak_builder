@@ -10,6 +10,8 @@ use ok_pak_common::builder::Vfs;
 use serde_json::{Map, Value, json};
 
 const COLLISION: u32 = 6;
+/// The call that makes the collision of a number solid, or not.
+const SOLID: u32 = 0x39b;
 /// Words of a level's row in the table `.._levels`.
 const LEVEL: usize = 27;
 /// Calls that make a trap's zone, and give it its middle, its two halves or its radius, and its turn.
@@ -69,6 +71,27 @@ fn collision(archive: &Archive) -> Result<(Vec<Value>, Vec<Value>)> {
         }
     }
     Ok((walls, floors))
+}
+
+/// What stands in an arena by itself and holds the fighters, as `[number, x, z, radius, low, high]`. On the disc it is a
+/// polygon of three corners: its foot, its top and a place on its rim. What the script never makes solid is left out.
+fn posts(archive: &Archive, s: &Script) -> Result<Vec<Value>> {
+    let mut out = vec![];
+    let calls = s.functions.iter().flat_map(|(_, body)| calls(body)).filter(|c| c.0 == SOLID);
+    let told: Vec<&[u32]> = calls.map(|c| c.1).collect();
+    let loose = |id: u32| told.iter().any(|g| *g == [id, 0]) && !told.iter().any(|g| *g == [id, 1]);
+    for item in archive.items.iter().filter(|i| i.kind == COLLISION) {
+        for (id, polygon) in surfaces(item.data).with_context(|| item.name.clone())? {
+            let aside = |a: &[f32; 3], b: &[f32; 3]| (a[0] - b[0]).hypot(a[2] - b[2]);
+            let pairs = polygon.iter().flat_map(|a| polygon.iter().map(move |b| (a, b)));
+            let upright = pairs.into_iter().find(|(a, b)| b[1] - a[1] > 0.5 && aside(a, b) < 0.01);
+            if let (3, Some((foot, top)), false) = (polygon.len(), upright, loose(id)) {
+                let radius = polygon.iter().map(|p| aside(foot, p)).fold(0., f32::max);
+                out.push(json!([id, foot[0], foot[2], radius, foot[1], top[1]]));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// `[height, x, z, x, z, turn of the camera]` of every level: where it is, and where its fighters begin.
@@ -173,10 +196,12 @@ pub fn convert(disc: &dyn DiscFile, files: &dyn Vfs) -> Result<()> {
         }
         let bytes = pak.read(&entry)?;
         let Ok(Some(own)) = own(&bytes) else { continue };
-        let (walls, floors) = collision(&Archive::parse(&entry.name, &bytes)?).with_context(|| entry.name.clone())?;
+        let archive = Archive::parse(&entry.name, &bytes)?;
+        let (walls, floors) = collision(&archive).with_context(|| entry.name.clone())?;
+        let posts = posts(&archive, &own).with_context(|| entry.name.clone())?;
         out.insert(
             entry.name.clone(),
-            json!({"levels": levels(&own), "lights": lights(&own), "walls": walls, "floors": floors, "zones": zones(&own)}),
+            json!({"levels": levels(&own), "lights": lights(&own), "walls": walls, "posts": posts, "floors": floors, "zones": zones(&own)}),
         );
     }
     if out.is_empty() {
@@ -230,6 +255,11 @@ mod tests {
         assert_eq!([list("thepit", "walls").len(), list("thepit", "floors").len()], [8, 1]);
         assert_eq!(list("thepit", "zones").len(), 4);
         assert_eq!(list("thepit", "zones")[0]["at"], json!([10.75, 0., 0.]));
+        // The Foundry has four pillars, and the tower of the Red Dragon is there beside the gem; the ring about that is not.
+        assert_eq!(list("hellsfoundry", "posts").len(), 4);
+        let numbers: Vec<_> = list("reddragon", "posts").iter().map(|p| p[0].clone()).collect();
+        assert_eq!(numbers, [61, 161]);
+        assert_eq!(["yinyang", "slaughterhouse", "thepit"].map(|id| list(id, "posts").len()), [6, 2, 0]);
         let light = &list("livingforest", "lights")[0];
         assert_eq!(light["scenery"][0].as_f64().map(|n| n as f32), Some(0.05));
         assert_eq!(light["directed"].as_array().map(Vec::len), Some(2));
