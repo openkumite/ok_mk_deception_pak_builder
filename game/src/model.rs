@@ -679,7 +679,7 @@ impl View {
                     // A stage takes the fog of a finishing move.
                     normal: Vec3::from(v.normal).extend(if ring { 16. } else { 0. }).to_array(),
                     color: [r.sqrt(), g.sqrt(), b.sqrt(), a],
-                    material: if model.joints.is_empty() { [0., 1., 0., 0.] } else { [0.08, 24., 0., 1.] },
+                    material: if model.joints.is_empty() { [0., 1., 0., 0.] } else { [0.04, 24., 0., 1.] },
                 }
             })
             .collect();
@@ -715,7 +715,7 @@ impl View {
             let tex = p.texture.and_then(|i| model.images.get(i)).map_or("", |t| t.name.as_str());
             // Noob is all black: only what shines shows him.
             if two && tex.starts_with("nb_") {
-                vertices.iter_mut().for_each(|v| v.material[..2].copy_from_slice(&[0.6, 10.]));
+                vertices.iter_mut().for_each(|v| v.material[..2].copy_from_slice(&[0.3, 10.]));
             }
             let local: Vec<_> = indices.iter().map(|i| i - base).collect();
             let (mut material, soft_alpha) =
@@ -1289,12 +1289,13 @@ impl View {
             scene.lights[2] = Light { color: [0.30, 0.20, 0.12], toward: [0., 0.6, -0.8] };
             // They stand still in the arena, whatever the camera does.
             if let Some(told) = self.lights.get(self.level) {
-                scene.ambient = told.fighters;
+                // (doubled as on the console, where half of a colour's range is all of its texture)
+                scene.ambient = told.fighters.map(|c| c * 2.);
                 scene.fill = [0.; 3];
                 let none = Light { color: [0.; 3], toward: [0., 1., 0.] };
                 scene.lights = std::array::from_fn(|i| {
                     told.directed.get(i).map_or(none, |l| Light {
-                        color: [l[0], l[1], l[2]],
+                        color: [l[0], l[1], l[2]].map(|c| c * 2.),
                         toward: ground::toward(l[3], l[4]).into(),
                     })
                 });
