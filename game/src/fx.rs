@@ -3,7 +3,7 @@
 use crate::air;
 use crate::spar::{Motion, Round};
 use anyhow::Result;
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec3, Vec4};
 use image::RgbaImage;
 use kumite_sdk::scene::{self, Vertex};
 use serde::Deserialize;
@@ -48,6 +48,8 @@ pub struct Effect {
     grow: f32,
     grows: f32,
     color: [f32; 4],
+    /// The colors it goes through in its time instead, if there are any.
+    colors: Vec<Vec4>,
     /// The alpha: from which tick to which, from how much to how much.
     fade: [f32; 4],
     /// The pictures of the texture: in a row, in all, and how many ticks each stays.
@@ -58,6 +60,14 @@ pub struct Effect {
 }
 
 impl Effect {
+    /// Its color at this age, of 255 each.
+    fn shade(&self, age: f32) -> [f32; 4] {
+        let Some(last) = self.colors.len().checked_sub(1) else { return self.color };
+        let at = if self.life > 0. { (age / self.life).clamp(0., 1.) * last as f32 } else { 0. };
+        let i = (at as usize).min(last);
+        self.colors[i].lerp(self.colors[(i + 1).min(last)], at - i as f32).into()
+    }
+
     /// Whether it lies on the floor.
     fn flat(&self) -> bool {
         self.life == 0. && self.fall == Vec3::ZERO && !self.around
@@ -92,6 +102,7 @@ impl Default for Effect {
             grow: 0.,
             grows: 0.,
             color: [255.; 4],
+            colors: vec![],
             fade: [0.; 4],
             cells: [1; 2],
             stay: 1.,
@@ -856,7 +867,8 @@ impl Fx {
                 continue;
             }
             let [from, to, a, b] = e.fade;
-            let alpha = if to > from { a + (b - a) * ((s.age - from) / (to - from)).clamp(0., 1.) } else { e.color[3] };
+            let color = e.shade(s.age);
+            let alpha = if to > from { a + (b - a) * ((s.age - from) / (to - from)).clamp(0., 1.) } else { color[3] };
             // A half is full light on the console.
             let light = if e.file.contains("/blood") && !e.flat() {
                 160.
@@ -865,7 +877,7 @@ impl Fx {
             } else {
                 255.
             };
-            let [r, g, b, _] = e.color.map(|c| c / light);
+            let [r, g, b, _] = color.map(|c| c / light);
             let half = s.size * 0.5;
             let (x, y) = if e.flat() {
                 let (sin, cos) = s.turn.sin_cos();
@@ -975,6 +987,17 @@ mod tests {
         assert_eq!(fx.ground(Vec3::ZERO), 0.2);
         assert_eq!(fx.ground(Vec3::new(3., 0., 0.)), 0.);
         assert_eq!(fx.ground(Vec3::new(90., 0., 0.)), 0.);
+    }
+
+    #[test]
+    fn steam_goes_through_its_colors() {
+        let colors = vec![Vec4::new(255., 90., 0., 0.), Vec4::new(255., 90., 0., 200.), Vec4::splat(0.)];
+        let steam = Effect { colors, life: 100., ..Effect::default() };
+        assert_eq!(steam.shade(0.)[3], 0.);
+        assert_eq!(steam.shade(25.), [255., 90., 0., 100.]);
+        assert_eq!(steam.shade(50.)[3], 200.);
+        assert_eq!(steam.shade(500.), [0.; 4]);
+        assert_eq!(Effect::default().shade(9.), [255.; 4]);
     }
 
     #[test]

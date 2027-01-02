@@ -144,10 +144,9 @@ fn particles(s: &Script, archive: &str) -> Map<String, Value> {
                 v["grow"] = json!((float(*last) - float(*n)) / float(*life));
             }
         }
-        // shortcut: how the program fades these is not known. One picture alone would be gone at once, so it fades in
-        // the second half of its time; change here if it is ever known
-        if !short && cells == 1 && STAGES.contains(&archive) && float(*life) > 0. {
-            v["fade"] = json!([float(*life) * 0.5, float(*life), 255., 0.]);
+        // The long form has the colors it goes through in its time, as far apart as each other.
+        if let Some(colors) = (!short).then(|| row(t.words[7], "_color")).flatten() {
+            v["colors"] = json!(colors.as_chunks::<4>().0);
         }
         let columns = if part > 0. { (1. / part).round().clamp(1., 8.) } else { 1. };
         v["cells"] = json!([if cells > 1 { columns as u32 } else { 1 }, cells.max(1)]);
@@ -802,6 +801,11 @@ mod tests {
         }
         // Steam rises and glass falls.
         assert!(all["hellsfoundry"]["hf_bowl_steam_1_pfx"]["speed"][1].as_f64().is_some_and(|y| y > 0.016));
+        let colors = &all["hellsfoundry"]["hf_bowl_steam_1_pfx"]["colors"];
+        assert_eq!(
+            (&colors[0], &colors[1], &colors[4]),
+            (&json!([255, 90, 0, 0]), &json!([255, 90, 0, 255]), &json!([128, 128, 128, 0]))
+        );
         assert!(all["reddragon"]["glassbreak"]["fall"][1].as_f64().is_some_and(|y| y < -0.001));
         assert_eq!(all["slaughterhouse"]["sh_bird_1_pfx"]["middle"], json!([-45., 8., 40.]));
         for stage in ["skytemple", "yinyang"] {
