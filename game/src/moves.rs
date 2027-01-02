@@ -57,6 +57,8 @@ const COMMON: &[&str] = &[
     "FOOT3A",
     "FACE3B",
     "GUT3A",
+    "BIGREACT17",
+    "BIGREACT24",
     "BIGREACT25",
     "BLOCK_A_LOOP",
     "DUCK_BLOCK_LOOP",
@@ -802,7 +804,8 @@ impl Moves {
             t = (frame as f32 / 60.).min(dur);
         }
         if matches!(motion, Motion::Fatal | Motion::Doomed | Motion::Crash) {
-            t = (frame as f32 / 60.).min(dur);
+            let since = TRAPS.get(p.reaction).filter(|_| motion == Motion::Crash).map_or(0., |t| t.since);
+            t = ((frame as f32 + since) / 60.).min(dur);
         }
         if motion == Motion::Win {
             t = (frame as f32 / 60. * self.book.victory.rate).min(dur);

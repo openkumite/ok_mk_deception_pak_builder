@@ -148,6 +148,24 @@ const MOVING: &[(&str, Objects, Moves)] = &[
     ("dka", &[(15, 15)], Moves::Turns(0.0, 0.03, 0.0)),
 ];
 
+/// Where the Pit has its blades, of which the arena's file has one piece, and who lies on them.
+const BODIES: [[[f32; 3]; 4]; 3] = [
+    [[-4.65, -24.5, 20.287], [23.55, -24.5, -10.713], [-20.79, -25.04, 2.7], [-16.72, -25.5, 6.67]],
+    [[-26.7, -25.5, -10.5], [15.5, -25.5, 5.], [-20.757, -25.12, -1.153], [-16.39, -25.46, -1.7]],
+    [[-10.8, -24.5, -16.7], [21.5, -24.5, -28.], [-24.9, -25.386, 2.76], [-14.74, -23.94, 1.03]],
+];
+
+/// The places of an object that the script puts up more than once, or none.
+pub fn copies(arena: &str, object: u32) -> Vec<[f32; 3]> {
+    match (arena, object) {
+        ("thepit", 30) => {
+            (0..24).map(|n| [-33.85 + 14.1 * (n / 4) as f32, -25.015, -23.963 + 15.5 * (n % 4) as f32]).collect()
+        }
+        ("thepit", 31..=33) => BODIES[object as usize - 31].to_vec(),
+        _ => vec![],
+    }
+}
+
 fn among(objects: Objects, n: u32) -> bool {
     objects.iter().any(|(a, b)| (*a..=*b).contains(&n))
 }

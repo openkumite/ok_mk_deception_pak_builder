@@ -35,11 +35,43 @@ pub struct Trap {
     pub falls: &'static str,
     /// Nothing is seen of whoever comes down in a liquid.
     pub lands: Option<&'static str>,
+    /// Where in that clip they touch the ground, in its frames.
+    pub since: f32,
+    /// Only where the edge looks this way. Everywhere, if it is zero.
+    facing: Vec2,
+    /// Where the fall goes on, seen by another camera.
+    next: Option<Next>,
+}
+
+/// The second half of a fall, always at the same place, in the arena's metres and ticks.
+#[derive(Debug)]
+struct Next {
+    /// How long the first half takes.
+    cut: u32,
+    from: Vec3,
+    to: Vec3,
+    up: f32,
+    pull: f32,
+    eye: Vec3,
+}
+
+impl Next {
+    fn time(&self) -> f32 {
+        (self.up + (self.up * self.up + 2. * self.pull * (self.from.y - self.to.y)).sqrt()) / self.pull
+    }
+}
+
+impl Trap {
+    fn faces(&self, out: Vec2) -> bool {
+        self.facing == Vec2::ZERO || out.abs().dot(self.facing) > 0.7
+    }
 }
 
 const ROLL: &str = "SHARED_R_AIR_ROTATE_LOOP_2";
 const FLAIL: &str = "SHARED_GN_AERIAL_2B_LOOP";
-const LAND: Option<&str> = Some("SHARED_GN_LAND_1");
+const BLOWN: &str = "SHARED_BIGREACT17";
+const LAND: Option<&str> = Some("SHARED_BIGREACT24");
+const SPIKED: Option<&str> = Some("SHARED_GN_SPIKE_LAND_1");
 const IMPALED: Option<&str> = Some("SHARED_BF_DRAGON_SPIKE_LAND_1");
 /// A landing between levels hurts.
 // shortcut: how much is not in the scripts as far as they are understood; change here if it is ever known
@@ -58,14 +90,55 @@ const DEATH: Trap = Trap {
     least: 0.3,
     falls: ROLL,
     lands: None,
+    since: 0.,
+    facing: Vec2::ZERO,
+    next: None,
 };
-const DOWN: Trap = Trap { end: End::Level(1), up: 0.12, pull: 0.0045, out: 0.11, falls: FLAIL, lands: LAND, ..DEATH };
+const DOWN: Trap =
+    Trap { end: End::Level(1), up: 0.12, pull: 0.0045, out: 0.11, falls: FLAIL, lands: LAND, since: 45., ..DEATH };
 
 pub const TRAPS: &[Trap] = &[
-    Trap { arena: "thepit", walls: (41, 41), bottom: -27.1, up: 0.13, pull: 0.0048, out: 0.1, lands: LAND, ..DEATH },
+    // Off the ends of the bridge they fly as far as the pillars, off its sides they fall on the blades below.
+    Trap {
+        arena: "thepit",
+        walls: (41, 41),
+        bottom: -27.1,
+        up: 0.13,
+        pull: 0.0048,
+        out: 0.2,
+        falls: BLOWN,
+        lands: Some(BLOWN),
+        facing: Vec2::X,
+        next: Some(Next {
+            cut: 80,
+            from: Vec3::new(-16.2, 1.5, 0.),
+            to: Vec3::new(-47.76, -13.2, 0.02),
+            up: 0.125,
+            pull: 0.004576,
+            eye: Vec3::new(-26., 1., -2.71),
+        }),
+        ..DEATH
+    },
+    Trap {
+        arena: "thepit",
+        walls: (41, 41),
+        bottom: -27.1,
+        up: 0.17,
+        lands: SPIKED,
+        facing: Vec2::Y,
+        next: Some(Next {
+            cut: 90,
+            from: Vec3::new(-18.02, -2., 0.96),
+            to: Vec3::new(-18.77, -26., 0.97),
+            up: -0.15,
+            pull: 0.006,
+            eye: Vec3::new(-19.5, -17., -3.),
+        }),
+        ..DEATH
+    },
     Trap { arena: "deadpool", bottom: -3.2, up: 0.17, ..DEATH },
     Trap { arena: "fortress", bottom: -40., pull: 0.003, out: 0.11, least: 0.4, ..DEATH },
-    Trap { arena: "kuatanpalace", bottom: -1.6, up: 0.16, out: 0.06, least: 0.4, falls: FLAIL, ..DEATH },
+    Trap { arena: "kuatanpalace", bottom: -1.6, up: 0.16, out: 0.06, least: 0.4, ..DEATH },
     Trap { arena: "fallingcliff", walls: (0, 0), bottom: -77., up: 0.1, out: 0.05, ..DEATH },
     Trap { arena: "dka", bottom: 0.3, up: 0.06, out: 0.09, least: 0.55, lands: IMPALED, ..DEATH },
     Trap { arena: "yinyang", walls: (1, 0), radius: 13.5, bottom: -1.2, up: 0.16, out: 0.055, least: 0.4, ..DEATH },
@@ -94,8 +167,9 @@ const CUT: u32 = 70;
 const LAST: f32 = 13.;
 /// Who falls out of sight is dead after this.
 const GONE: u32 = 170;
-/// How long everybody sees who lies there.
+/// How long everybody sees who lies there, and where the camera comes closer.
 const REST: u32 = 50;
+const CLOSER: u32 = 110;
 /// How fast the others come after them.
 const AFTER: f32 = 0.0035;
 /// From where they jump, and after how long.
@@ -113,10 +187,13 @@ pub struct Plunge {
     edge: Vec2,
     way: Vec2,
     speed: f32,
+    /// How fast they go out.
+    out: f32,
     /// The ground it ends on, above the level they fall from or, after the cut, to.
     floor: f32,
-    /// Seen from below.
+    /// Seen from below, and since when.
     below: bool,
+    cut: u32,
     /// When they came down.
     down: Option<u32>,
 }
@@ -124,7 +201,8 @@ pub struct Plunge {
 impl Plunge {
     /// How high the floor is that the camera sees.
     pub fn ground(&self) -> Option<f32> {
-        self.below.then_some(self.floor)
+        let trap = &TRAPS[self.trap];
+        self.below.then(|| trap.next.as_ref().map_or(self.floor, |n| self.floor + trap.bottom - n.to.y))
     }
 
     /// Where the camera is and what it looks at, in the space of the level. `usual` is where it would be.
@@ -138,14 +216,21 @@ impl Plunge {
                 // They come down into the picture.
                 return (usual.0, usual.1 + Vec3::Y * (victim.drop * 0.45).min(3.));
             }
-            let ground = world(victim.pos, self.floor);
-            return (ground + way * 3.4 + side * 2.4 + Vec3::Y * 1.9, at);
+            if let Some(next) = &trap.next {
+                let eye = next.eye + Vec3::Y * (self.floor - next.to.y);
+                let share = ease((self.tick - self.cut) as f32 / next.time() * 2. - 1.4);
+                return (eye.lerp(at + (eye - at).normalize_or(Vec3::Y) * 3.6, share), at);
+            }
         }
-        let share = ((self.tick as f32 - 4.) / 26.).clamp(0., 1.);
-        let share = share * share * (3. - 2. * share);
+        let share = ease((self.tick as f32 - 4.) / 26.);
         let eye = world(self.edge, 3.1) - way * 2.3 + side * 1.7;
         (usual.0.lerp(eye, share), usual.1.lerp(at, share))
     }
+}
+
+fn ease(share: f32) -> f32 {
+    let share = share.clamp(0., 1.);
+    share * share * (3. - 2. * share)
 }
 
 impl Round {
@@ -173,7 +258,7 @@ impl Round {
                     let (id, out) = level.touched(p.pos, MARGIN + 90.)?;
                     (trap.walls.0..=trap.walls.1).contains(&id).then_some(out)
                 }?;
-                (out.dot(way) > trap.least).then_some((who, n, out))
+                (out.dot(way) > trap.least && trap.faces(out)).then_some((who, n, out))
             })
         });
         let Some((who, trap, way)) = hit else { return };
@@ -182,9 +267,10 @@ impl Round {
             End::Level(n) => self.ground.levels.get(n).map_or(floor, |l| l.origin.y - height),
             End::Death => floor,
         };
-        let speed = TRAPS[trap].up;
+        let (speed, out) = (TRAPS[trap].up, TRAPS[trap].out);
         let edge = self.players[who].pos;
-        self.plunge = Some(Plunge { who, trap, tick: 0, edge, way, speed, floor, below: false, down: None });
+        self.plunge =
+            Some(Plunge { who, trap, tick: 0, edge, way, speed, out, floor, below: false, cut: 0, down: None });
         self.shots.fill(None);
         for (i, p) in self.players.iter_mut().enumerate() {
             (p.speed, p.buffer, p.queue) = (0, None, [None; 6]);
@@ -212,12 +298,22 @@ impl Round {
             self.after(&mut f, down);
             return true;
         }
-        f.speed -= trap.pull;
+        let origin = self.floor().origin;
+        if let Some(next) = trap.next.as_ref().filter(|n| !f.below && f.tick >= n.cut) {
+            let victim = &mut self.players[f.who];
+            let (from, to) = ((next.from - origin) * 1000., (next.to - origin) * 1000.);
+            let way = Vec2::new(to.x - from.x, to.z - from.z);
+            victim.pos = Vec2::new(from.x, from.z);
+            victim.drop = from.y * 0.001;
+            (f.below, f.cut, f.speed, f.floor) = (true, f.tick, next.up, to.y * 0.001);
+            (f.way, f.out) = (way.normalize_or_zero(), way.length() * 0.001 / next.time());
+        }
+        f.speed -= trap.next.as_ref().filter(|_| f.below).map_or(trap.pull, |n| n.pull);
         let victim = &mut self.players[f.who];
         victim.drop += f.speed;
         // (on the next level they come straight down, where a fight would begin)
         if !f.below || trap.end == End::Death {
-            victim.pos += f.way * (trap.out * 1000.);
+            victim.pos += f.way * (f.out * 1000.);
         }
         let deep = victim.drop - f.floor;
         match trap.end {
@@ -227,14 +323,10 @@ impl Round {
                 let victim = &mut self.players[f.who];
                 (victim.drop, f.floor) = (deep.clamp(1., LAST), 0.);
             }
-            End::Death if !f.below && f.tick > CUT && deep > LAST && trap.lands.is_some() => {
-                f.below = true;
-                victim.drop = f.floor + LAST;
-            }
             _ => {}
         }
         let victim = &mut self.players[f.who];
-        if victim.drop <= f.floor || trap.end == End::Death && f.tick > GONE {
+        if victim.drop <= f.floor || trap.end == End::Death && trap.next.is_none() && f.tick > GONE {
             victim.drop = f.floor;
             victim.set(Motion::Crash);
             victim.last_hit = 0;
@@ -260,9 +352,13 @@ impl Round {
     fn after(&mut self, f: &mut Plunge, down: u32) {
         let since = f.tick - down;
         if TRAPS[f.trap].end == End::Death {
-            self.plunge = (since < REST).then_some(*f);
+            let rest = if TRAPS[f.trap].next.is_some() { CLOSER } else { REST };
+            self.plunge = (since < rest).then_some(*f);
             return;
         }
+        // The body bounces a little.
+        let t = since as f32;
+        self.players[f.who].drop = (0.04 * t - 0.00225 * t * t).max(0.);
         let long = (2. * HIGH / AFTER).sqrt() as u32;
         for (_, p) in self.players.iter_mut().enumerate().filter(|(i, p)| *i != f.who && p.hp > 0) {
             if since < WAIT {
@@ -331,7 +427,7 @@ mod tests {
             r.step(&[0, 0]);
         }
         assert_eq!((r.players[1].motion, r.players[1].hp, r.plunge.is_some()), (Motion::Crash, 0, false));
-        assert!((-27.2..-27.).contains(&r.players[1].drop));
+        assert!((-13.3..-13.1).contains(&r.players[1].drop));
 
         let mut r = round("beetlelair", 44.);
         knock(&mut r);
@@ -340,6 +436,13 @@ mod tests {
         assert_eq!(r.players.iter().map(|p| (p.hp, p.drop)).collect::<Vec<_>>(), [(100, 0.), (100 - HURT, 0.)]);
         assert_eq!(r.players[1].motion, Motion::Idle);
         assert!((2000..3100).contains(&r.gap(0)));
+    }
+
+    #[test]
+    fn the_ends_and_the_sides_of_the_pit_kill_in_their_own_way() {
+        let of = |out: Vec2| TRAPS.iter().find(|t| t.arena == "thepit" && t.faces(out)).and_then(|t| t.next.as_ref());
+        let time = |out| of(out).map(|n| n.time().round());
+        assert_eq!((time(Vec2::NEG_X), time(Vec2::Y)), (Some(112.), Some(68.)));
     }
 
     #[test]

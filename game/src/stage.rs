@@ -8,6 +8,9 @@ use crate::scenery;
 /// What the program places, or shows only at times, in arenas whose scripts do not say so. It takes the same space as
 /// the ring.
 fn loose(id: &str, object: Option<u32>, name: &str, count: u32) -> bool {
+    if id == "thepit" {
+        return false;
+    }
     // The pieces of a fence, of the cells and of the blood are where the arena's middle is.
     matches!(
         (id, object),
@@ -82,8 +85,24 @@ pub fn place(id: &str, models: &mut [ModelData], places: &[Vec3], ambient: [f32;
                 if wall && vertices.iter().all(|v| v.color[..3] == [1.; 3]) {
                     vertices.iter_mut().for_each(|v| v.color[..3].fill(0.12 * 0.12));
                 }
-                let corners = |t: &[u32; 3]| t.map(|i| stands[i as usize]);
-                kept.extend(clear(indices, &corners, name == "st_lightning01").flatten());
+                kept.extend_from_slice(indices);
+            }
+            // Its copies, each with corners of its own.
+            let copies = object.map_or(vec![], |n| scenery::copies(id, n));
+            if let (Some(&low), Some(&high), false) =
+                (kept[from..].iter().min(), kept[from..].iter().max(), copies.is_empty())
+            {
+                let (one, range) = (kept.split_off(from), low as usize..high as usize + 1);
+                for at in copies {
+                    let next = model.vertices.len() as u32;
+                    kept.extend(one.iter().map(|i| i - low + next));
+                    for i in range.clone() {
+                        let mut v = model.vertices[i];
+                        v.pos = (Vec3::from(v.pos) + Vec3::from(at)).into();
+                        stands.push(v.pos.into());
+                        model.vertices.push(v);
+                    }
+                }
             }
             for t in kept[from..].as_chunks::<3>().0 {
                 let t = t.map(|i| stands[i as usize]);
@@ -103,23 +122,6 @@ pub fn place(id: &str, models: &mut [ModelData], places: &[Vec3], ambient: [f32;
         model.vertices.iter_mut().for_each(|v| v.pos = (Vec3::from(v.pos) - first).into());
     }
     floors
-}
-
-/// The triangles that are meant. A strip restart between far pieces, such as opposite trees in the
-/// Courtyard, draws a sliver across the stage: one of a few many times longer than the rest.
-fn clear<'a>(
-    indices: &'a [u32],
-    corners: &'a dyn Fn(&[u32; 3]) -> [Vec3; 3],
-    bolt: bool,
-) -> impl Iterator<Item = [u32; 3]> + 'a {
-    let length = |t: [Vec3; 3]| t[0].distance(t[1]).max(t[1].distance(t[2])).max(t[2].distance(t[0]));
-    let all = indices.as_chunks::<3>().0;
-    let mut lengths: Vec<_> = all.iter().map(|t| length(corners(t))).collect();
-    lengths.sort_by(f32::total_cmp);
-    let nth = |n: usize| lengths.get(n).copied().unwrap_or_default();
-    let join = (nth(lengths.len() / 2) * 8.).max(nth(lengths.len().saturating_sub(5)) * 1.6).max(14.);
-    let seen = move |t: &&[u32; 3]| bolt || length(corners(t)) <= join;
-    all.iter().filter(seen).copied()
 }
 
 /// The stage's light, and that in lightning, of what the disc's colors give.

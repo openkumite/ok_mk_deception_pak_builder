@@ -664,7 +664,7 @@ fn alone(b: &[u8]) -> Result<Value> {
 
 /// The arenas that have the clips of falls, and those clips.
 const PLACES: [&str; 3] = ["skytemple", "thepit", "dka"];
-const FALLS: [&str; 4] = ["GN_AERIAL_2B_LOOP", "GN_LAND_1", "R_AIR_ROTATE_LOOP_2", "BF_DRAGON_SPIKE_LAND_1"];
+const FALLS: [&str; 4] = ["GN_AERIAL_2B_LOOP", "GN_SPIKE_LAND_1", "R_AIR_ROTATE_LOOP_2", "BF_DRAGON_SPIKE_LAND_1"];
 
 pub fn convert(disc: &dyn DiscFile, out: &dyn Vfs) -> Result<()> {
     let [effects, pairs, shots, falls] = read(disc)?;
