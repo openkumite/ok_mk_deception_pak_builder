@@ -74,8 +74,8 @@ fn verify(path: &Path, counts: (usize, usize, usize)) -> Result<()> {
         let tracks = inventory("assets/music/", ".wav");
         let films = inventory("assets/movie/", ".wav");
         let chunks = inventory("assets/movie/", ".m2v");
-        assert_eq!((sfx, tracks, films, chunks), (418, 20, 4, 359));
-        assert_eq!(names.len(), 34 + counts.1 + counts.2 + sfx + tracks + films + chunks);
+        assert_eq!((sfx, tracks, films, chunks), (434, 20, 4, 359));
+        assert_eq!(names.len(), 39 + counts.1 + counts.2 + sfx + tracks + films + chunks);
         let loops: std::collections::BTreeMap<String, u32> =
             serde_json::from_slice(&pak.read("assets/music/loops.json")?)?;
         assert_eq!(loops.len(), tracks);
@@ -121,7 +121,7 @@ fn whole_disc() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let out = dir.path().join("mkd.pak");
     build("mkd", Some(Path::new(&disc)), &out, false)?;
-    verify(&out, (145, 1196, 7886))
+    verify(&out, (145, 1201, 7886))
 }
 
 // Synthetic ISO/SEC fixture adapted from ok_mk_deception_converter/tests/pack.rs (MIT).

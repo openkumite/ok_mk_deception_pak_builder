@@ -83,11 +83,11 @@ Esc to go back.
 ## Disc media
 
 The builder reads the following files directly from the same USA disc used for the models. Rebuild older
-paks from the disc: this version adds rain, snow, blood and magic, the finishing moves' events, strikes, strings and move lists. Updating game logic alone cannot supply the recordings.
+paks from the disc: this version adds the arenas' walls, pillars, lights and effects, and the weapons that lie in five of them. Updating game logic alone cannot supply the recordings.
 
 | Disc source | In-game use |
 | --- | --- |
-| `SNDSPS2/MSLASSET.MS2` | 418 samples including announcer calls, fighter voices, steps, menu sounds, weapons and combat effects |
+| `SNDSPS2/MSLASSET.MS2` | 434 samples including announcer calls, fighter voices, steps, menu sounds, weapons and combat effects |
 | `SNDSPS2/MSLASSET.MS4` | 20 stereo music cues, using stream references and timings from the MS2 banks |
 | `MOVIEPS2/{TITLEW,LOGOW,OPENINGW,QUADW}.SFD` | Original MPEG pictures and decoded stereo ADX sound |
 | `MKDA.PAK` | Fighter and stage geometry, each strike's clip, timing, recovery, damage and height, the numbers of the special moves, button strings, move lists, particle effects, what happens when in a finishing move, both fighters' motion in shared clips, special-move props, hit and block sprites, HUD and menu images |
@@ -109,7 +109,8 @@ game samples motion clips to estimate reach using hands, feet and weapon tips.
 The simulation is approximate. Strikes and strings follow the disc's tables, and so do the timing, damage, height,
 projectile speed and waiting time of most special moves. Stun, pushes and reach are estimates. A flurry lands as one
 blow with its damage added up. That clips run at sixty frames a second is taken from how fast bodies fall in them.
-Parries and stances share simple rules and have no effects of their own. It uses a common circular arena boundary.
+Parries and stances share simple rules and have no effects of their own. The floors, walls, pillars and levels of the
+arenas come from the disc's collision data.
 Weapons and the shapes of the hands follow the disc's own animation tracks. Darrius's blades have none and are placed
 by eye, and so are the heads on Baraka's blade and in Scorpion's hand. Facial expressions are not used. Movement speeds, lighting and the camera differ from the PS2 game.
 Some special attacks share effects and damage rules. Each fighter has one finishing move, in duels only. Its clips, particles,
@@ -123,8 +124,11 @@ Raiden, Ermac and Sindel, the sounds and shouts, and the moment Kabal kicks the 
 out from where the fighters end up, and the camera's distance is measured from a recording of the game. How far the camera flies after the kick
 and when it comes back are measured from a recording of the game. Which shouts are of a kind, the way of the spear and its rope, the
 camera of the finishing moves, the pause before a victory, and that rounds before the last end without one, are estimates.
-Noob and Smoke change places without their smoke. Personal get-ups are not used. It rains in Sky Temple, with lightning whose times and light are measured from a recording of the game, and snows in the catacombs, which only the gallery shows. Yin Yang Island stays sunny:
-its dark, rainy hours are missing. Other stages have no particles of their own. Interactive hazards, multi-level falls, Konquest, minigame rules and the Krypt video library remain outside this build.
+Noob and Smoke change places without their smoke. Personal get-ups are not used. It rains in Sky Temple, with lightning whose times and light are measured from a recording of the game, and snows in the catacombs, which only the gallery shows. Yin Yang Island has its day and its
+night. Fires, flags, guards, machines and beetles move as the arenas' scripts say. Whoever is knocked over an edge, through
+a wall or a floor that breaks falls to the next level or to their death. Some traps are still missing: the pinecones of the
+Lower Mines, the smasher of the Dark Prison, the statues and trees of Yin Yang that break, and the pillars of the Nexus. So
+are the Kamidogu in the fight with Onaga, the trails of weapons from the ground, Konquest, the minigames and the Krypt.
 The original executable is not used. The viewer groups clips with the same name. The game clears loose
 objects near the fighters to keep the camera clear.
 

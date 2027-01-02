@@ -587,7 +587,7 @@ dependencies = [
 
 [[package]]
 name = "mk_deception_pak"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "filmcraft-mpeg2v",
@@ -663,7 +663,7 @@ dependencies = [
 [[package]]
 name = "ok_mk_deception_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_mk_deception_converter?branch=main#3aeaa3ba09f845bfeb0eb00454f2e14f509bb794"
+source = "git+https://github.com/openkumite/ok_mk_deception_converter?branch=main#969cc80408181c4cc6025a47759748e81e4d26b0"
 dependencies = [
  "anyhow",
  "libm",
@@ -674,7 +674,7 @@ dependencies = [
 
 [[package]]
 name = "ok_mk_deception_pak_builder"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "kumite_pak",
