@@ -1516,7 +1516,8 @@ impl View {
         }
         let mut scene = Scene::new(eye.into(), self.center.into(), lens);
         scene.clip = [distance * 0.003, (distance * 30.).max(1200.)];
-        scene.background = Some([19, 24, 32]);
+        // Beyond the walls of an arena it is dark.
+        scene.background = Some(if spar.is_some() { [0; 3] } else { [19, 24, 32] });
         scene.ambient = [0.64, 0.66, 0.71];
         scene.fill = [0.14, 0.13, 0.12];
         scene.lights[0] = Light { color: [0.68, 0.62, 0.51], toward: [0.48, 0.64, 0.6] };
