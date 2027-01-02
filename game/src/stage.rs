@@ -133,7 +133,6 @@ const LIT: f32 = 0.88;
 pub struct Storm {
     /// What gets the light.
     dark: Vec<(u32, Vec<Vertex>)>,
-    flames: Vec<(u32, Vec<Vertex>)>,
     pub bolts: Vec<(u32, Vec<Vertex>)>,
     light: f32,
     /// Where the bolt is.
@@ -149,7 +148,7 @@ pub struct Seen {
 impl Storm {
     /// The ring is at another place of the arena now.
     pub fn travel(&mut self, by: Vec3) {
-        for v in self.dark.iter_mut().chain(&mut self.flames).flat_map(|m| &mut m.1) {
+        for v in self.dark.iter_mut().flat_map(|m| &mut m.1) {
             v.pos = (Vec3::from(v.pos) - by).into();
         }
         // They are laid out anew with the next light.
@@ -159,9 +158,8 @@ impl Storm {
     /// The list that a mesh with this texture belongs in, unless it stays as it is.
     pub fn of(&mut self, texture: &str) -> Option<&mut Vec<(u32, Vec<Vertex>)>> {
         match texture {
-            "st_sky02" | "st_cloud" => None,
+            "st_sky02" | "st_cloud" | "st_fire" => None,
             "st_lightning01" => Some(&mut self.bolts),
-            "st_fire" => Some(&mut self.flames),
             _ => Some(&mut self.dark),
         }
     }
@@ -171,7 +169,7 @@ impl Storm {
     }
 
     /// `next` is how many ticks lightning is away, below zero while it lasts.
-    // shortcut: the light, the bolt's place and the flames are made by eye after a recording of the game, for the
+    // shortcut: the light and the bolt's place are made by eye after a recording of the game, for the
     // program makes them there; change here if its numbers are ever known
     pub fn show(&mut self, next: i32, tick: u32, eye: Vec3, target: Vec3, lay: &mut dyn FnMut(u32, &[Vertex])) -> Seen {
         let mut strikes = false;
@@ -198,18 +196,6 @@ impl Storm {
             let at = eye.with_y(60.) + self.way * 220.;
             let mut points = points.clone();
             points.iter_mut().for_each(|p| p.pos = (at + turn * Vec3::from(p.pos)).into());
-            lay(*id, &points);
-        }
-        for (n, (id, points)) in self.flames.iter().enumerate() {
-            let low = points.iter().map(|p| p.pos[1]).fold(f32::MAX, f32::min);
-            let mut points = points.clone();
-            for p in &mut points {
-                let t = tick as f32 * 0.21 + n as f32 * 1.9 + p.pos[0].signum() * 0.8;
-                let up = p.pos[1] - low;
-                p.pos[1] = low + up * (0.95 + 0.2 * t.sin() + 0.1 * (t * 2.7).sin());
-                p.pos[0] += up * 0.06 * (t * 1.3).sin();
-                p.pos[2] += up * 0.06 * (t * 1.7).cos();
-            }
             lay(*id, &points);
         }
         Seen { strikes, bolt }

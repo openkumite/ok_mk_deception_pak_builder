@@ -12,6 +12,8 @@ pub enum Moves {
     Faces,
     /// It comes and goes: ticks away, ticks there, and the step in between.
     Pulses(u32, u32, f32),
+    /// A fire, whose picture goes on by this many frames.
+    Burns(f32),
 }
 
 type Objects = &'static [(u32, u32)];
@@ -90,6 +92,27 @@ const HIDDEN: &[(&str, usize, Objects)] = &[
     ("slaughterhouse", 0, &[(30, 32), (180, 182), (185, 187)]),
     ("slaughterhouse", 1, &[(20, 20), (40, 41), (111, 117), (155, 155), (180, 182), (185, 187), (248, 250)]),
     ("dka", 0, &[(30, 37)]),
+    // Its other face, by night.
+    ("yinyang", 0, &[(6, 6), (90, 97), (99, 100), (171, 172), (181, 183), (185, 186), (190, 190)]),
+];
+
+/// What burns in the arenas: their own picture of it stands still, or is none at all.
+const FIRES: &[(&str, Objects)] = &[
+    ("beetlelair", &[(14, 19)]),
+    ("skytemple", &[(20, 31), (40, 43)]),
+    ("courtyard", &[(31, 32)]),
+    ("deadpool", &[(21, 24)]),
+    ("darkprison", &[(35, 38)]),
+    ("fortress", &[(10, 17)]),
+    ("dragonmountain", &[(20, 29)]),
+    ("kangtomb", &[(11, 11)]),
+    ("kuatanpalace", &[(1, 6)]),
+    ("lostwarriors", &[(10, 17)]),
+    ("netherbelly", &[(3, 10)]),
+    ("portal", &[(31, 32)]),
+    ("reddragon", &[(71, 76)]),
+    ("slaughterhouse", &[(50, 73), (75, 88)]),
+    ("yinyang", &[(90, 97), (99, 100)]),
 ];
 
 const MOVING: &[(&str, Objects, Moves)] = &[
@@ -102,6 +125,7 @@ const MOVING: &[(&str, Objects, Moves)] = &[
     ("skytemple", &[(20, 31)], Moves::Faces),
     ("skytemple", &[(18, 18), (300, 303)], Moves::Pulses(30, 50, 6.0)),
     ("courtyard", &[(31, 32)], Moves::Faces),
+    ("darkprison", &[(35, 38)], Moves::Faces),
     ("darkprison", &[(100, 103)], Moves::Pulses(30, 50, 6.0)),
     ("fortress", &[(6, 17)], Moves::Faces),
     ("fortress", &[(3, 4)], Moves::Scrolls(0.0, 0.033)),
@@ -176,5 +200,7 @@ pub fn hidden(arena: &str, level: usize, object: u32) -> bool {
 }
 
 pub fn moves(arena: &str, object: u32) -> impl Iterator<Item = Moves> {
-    MOVING.iter().filter(move |m| m.0 == arena && among(m.1, object)).map(|m| m.2)
+    let burns = FIRES.iter().any(|f| f.0 == arena && among(f.1, object));
+    let moves = MOVING.iter().filter(move |m| m.0 == arena && among(m.1, object)).map(|m| m.2);
+    moves.chain(burns.then_some(Moves::Burns(0.3)))
 }

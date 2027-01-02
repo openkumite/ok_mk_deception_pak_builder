@@ -394,6 +394,8 @@ pub struct View {
     /// Of each level, if the pak has them.
     lights: Vec<Lights>,
     scenery: Vec<Thing>,
+    /// The picture of all fires, when there is one.
+    fire: Option<u32>,
 }
 
 /// How many metres of a stage a finishing move leaves to see.
@@ -441,6 +443,7 @@ impl View {
             paused: false,
             steps: 0,
             fx: Fx::default(),
+            fire: None,
             storm: files.iter().any(|f| f.file.starts_with("skytemple/")).then(Storm::default),
             ground: Arc::default(),
             level: 0,
@@ -628,6 +631,21 @@ impl View {
             .with_context(|| file.file.clone())
     }
 
+    /// The frames of the fire that all arenas share, four in a row.
+    fn fire(&mut self) -> Result<u32> {
+        if let Some(id) = self.fire {
+            return Ok(id);
+        }
+        let mut all = image::RgbaImage::new(256, 256);
+        for n in 0..16 {
+            let one = image::load_from_memory(&crate::read(&format!("gameart/singlefire_{n:03}.png"))?)?;
+            image::imageops::replace(&mut all, &one, (n % 4 * 64).into(), (n / 4 * 64).into());
+        }
+        let id = self.material([256, 256], &all)?;
+        self.fire = Some(id);
+        Ok(id)
+    }
+
     fn material(&mut self, size: [u32; 2], rgba: &[u8]) -> Result<u32> {
         let id = self.materials;
         ensure!(scene::material(id, size, Filter::Smooth, rgba), "Texture rejected");
@@ -700,10 +718,14 @@ impl View {
                 vertices.iter_mut().for_each(|v| v.material[..2].copy_from_slice(&[0.6, 10.]));
             }
             let local: Vec<_> = indices.iter().map(|i| i - base).collect();
-            let (material, soft_alpha) = p.texture.and_then(|i| materials.get(i)).copied().unwrap_or((white, false));
+            let (mut material, soft_alpha) =
+                p.texture.and_then(|i| materials.get(i)).copied().unwrap_or((white, false));
             let object = stage::object(&model, p).filter(|_| ring);
             let does: Vec<_> = object.iter().flat_map(|n| scenery::moves(&self.arena, *n)).collect();
-            let fades = does.iter().any(|d| matches!(d, Moving::Pulses(..)));
+            let fades = does.iter().any(|d| matches!(d, Moving::Pulses(..) | Moving::Burns(_)));
+            if does.iter().any(|d| matches!(d, Moving::Burns(_))) {
+                material = self.fire()?;
+            }
             let surface = if !model.joints.is_empty() {
                 Surface::Actor
             } else if soft_alpha || fades || vertices.iter().any(|v| v.color[3] < 0.98) {
@@ -814,6 +836,15 @@ impl View {
                     Moving::Scrolls(u, v) => {
                         let by = (Vec2::new(u, v) * self.tick as f32).fract();
                         points.iter_mut().for_each(|p| p.uv = (Vec2::from(p.uv) + by).into());
+                        continue;
+                    }
+                    Moving::Burns(rate) => {
+                        // Not all in step: the disc leaves where they begin to chance.
+                        let n = (self.tick as f32 * rate) as u32 + thing.id * 7;
+                        let cell = Vec2::new((n % 4) as f32, (n / 4 % 4) as f32);
+                        for p in &mut points {
+                            p.uv = ((cell + Vec2::from(p.uv).clamp(Vec2::splat(0.01), Vec2::splat(0.99))) / 4.).into();
+                        }
                         continue;
                     }
                     Moving::Pulses(dark, lit, step) => {
