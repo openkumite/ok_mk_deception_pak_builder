@@ -1,6 +1,6 @@
 //! What an arena's script puts up beside its scenery, as models of their own: trees that bend, flags in the wind, guards
 //! who walk their rounds and the hanged.
-use glam::{EulerRot, Mat4, Quat, Vec2, Vec3, Vec3Swizzles};
+use glam::{EulerRot, Mat3, Mat4, Quat, Vec2, Vec3, Vec3Swizzles};
 use kumite_assets::console::formats::gltf_model::{self, Channel, Clip, ModelData, Track};
 use kumite_sdk::scene::Vertex;
 use std::f32::consts::PI;
@@ -247,6 +247,8 @@ pub struct Stands {
     /// How far the lower end of what hangs is off its place, and how fast that goes.
     off: Vec2,
     speed: Vec2,
+    /// Where it was put last, and in the light of which level, if it has no bones.
+    put: Option<(Mat4, usize)>,
 }
 
 impl Stands {
@@ -259,7 +261,7 @@ impl Stands {
         };
         let clip = model.clips.iter().find(|c| c.0.contains(name)).map(|c| c.1.clone());
         let clip = if extra.does == Does::Waves { Some(wind(&model)) } else { clip };
-        Self { extra, model, points, parts, clip, off: Vec2::ZERO, speed: Vec2::ZERO }
+        Self { extra, model, points, parts, clip, off: Vec2::ZERO, speed: Vec2::ZERO, put: None }
     }
 
     /// A tick of what hangs: those who fight push it out of their way.
@@ -290,8 +292,15 @@ impl Stands {
     }
 
     /// Puts its corners where they are at this tick, in the light of the level.
-    /// `stamp` is the tick of the foundry's stamp.
-    pub fn show(&mut self, tick: u32, stamp: f32, broken: Option<&Broken>, origin: Vec3, light: Option<&Lights>) {
+    /// `stamp` is the tick of the foundry's stamp. False if all of it is where it was.
+    pub fn show(
+        &mut self,
+        tick: u32,
+        stamp: f32,
+        broken: Option<&Broken>,
+        origin: Vec3,
+        (level, light): (usize, Option<&Lights>),
+    ) -> bool {
         let Extra { at, turn, does, .. } = self.extra;
         let speed = if let Does::Plays(_, speed) = does { speed } else { 1. };
         let long = self.clip.as_ref().map_or(1., |c| c.duration.max(0.01));
@@ -344,7 +353,19 @@ impl Stands {
             }
         };
         let place = Mat4::from_translation(-origin) * place;
-        if self.model.joints.is_empty() {
+        // What has no bones only has to be worked out where it goes or turns, and its light only where it turns.
+        let rigid = self.model.joints.is_empty();
+        let last = self.put.replace((place, level)).filter(|_| rigid);
+        if last == Some((place, level)) {
+            return false;
+        }
+        if last.is_some_and(|(p, l)| l == level && Mat3::from_mat4(p) == Mat3::from_mat4(place)) {
+            for (p, v) in self.points.iter_mut().zip(&self.model.vertices) {
+                p.pos = place.transform_point3(v.pos.into()).into();
+            }
+            return true;
+        }
+        if rigid {
             for (p, v) in self.points.iter_mut().zip(&self.model.vertices) {
                 (p.pos, p.normal) = (v.pos, Vec3::from(v.normal).extend(0.).into());
             }
@@ -358,7 +379,7 @@ impl Stands {
             p.normal = up.extend(16.).into();
             let Some(light) = light else { continue };
             // What is painted on the machines has its light, as the scenery.
-            if self.model.joints.is_empty() && v.color[..3] != [1.; 3] {
+            if rigid && v.color[..3] != [1.; 3] {
                 for ((c, v), a) in p.color.iter_mut().zip(v.color).zip(light.scenery) {
                     *c = (2. * (v.max(0.).powf(1. / 2.2) + a)).min(1.);
                 }
@@ -370,6 +391,7 @@ impl Stands {
             }
             p.color[..3].copy_from_slice(&(all * 2.).min(Vec3::ONE).to_array());
         }
+        true
     }
 }
 

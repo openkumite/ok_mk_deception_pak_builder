@@ -1398,9 +1398,11 @@ impl View {
                 for _ in 0..steps {
                     stands.swing(&fighters, origin);
                 }
-                stands.show(self.tick, stamp, self.broken.as_ref(), origin, self.lights.get(self.level));
-                for (id, points) in &stands.parts {
-                    scene::mesh_move(*id, &stands.points[points.clone()]);
+                let light = (self.level, self.lights.get(self.level));
+                if stands.show(self.tick, stamp, self.broken.as_ref(), origin, light) {
+                    for (id, points) in &stands.parts {
+                        scene::mesh_move(*id, &stands.points[points.clone()]);
+                    }
                 }
             }
         }
