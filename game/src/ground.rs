@@ -249,7 +249,7 @@ impl Ground {
                 walls: closed(walls.filter(|w| w.a.distance(w.b) > 1.).collect()),
                 things: things.iter().filter(|_| n == 0).map(|t| (local(t.0, t.1), t.2 * 1000.)).collect(),
                 gone: vec![],
-                glass: id == "beetlelair" && n == 0,
+                glass: matches!(id, "beetlelair" | "reddragon") && n == 0,
                 radius,
             }
         };

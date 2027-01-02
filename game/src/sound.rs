@@ -70,13 +70,17 @@ pub fn broken(arena: &str, down: bool) -> Vec<Call> {
     let ids: &[u32] = match (arena, down) {
         ("slaughterhouse", false) => &[342],
         ("slaughterhouse", true) => &[343, 344],
-        ("beetlelair", false) => &[168],
         ("beetlelair", true) => &[165],
         ("reddragon", false) => &[302],
         ("reddragon", true) => &[306],
         _ => &[],
     };
     ids.iter().map(|id| call(id, 0.6, None)).collect()
+}
+
+/// Something of glass that breaks.
+pub fn smashed(arena: &str) -> Call {
+    call(if arena == "beetlelair" { 168 } else { 307 }, 0.6, None)
 }
 
 pub fn nightfall() -> Call {

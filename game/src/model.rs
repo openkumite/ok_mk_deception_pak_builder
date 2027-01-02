@@ -375,6 +375,8 @@ struct Thing {
     night: Option<bool>,
     /// It is gone once it is broken.
     glass: bool,
+    /// The number of what flies about then.
+    flies: Option<u32>,
 }
 
 pub struct View {
@@ -410,6 +412,8 @@ pub struct View {
     extras: Vec<Stands>,
     /// The floor that broke last.
     broken: Option<extras::Broken>,
+    /// Something of glass that broke.
+    smashed: Option<extras::Broken>,
     /// The pictures of what burns, by the file of its frames.
     frames: HashMap<&'static str, u32>,
 }
@@ -470,6 +474,7 @@ impl View {
             walls: vec![],
             extras: vec![],
             broken: None,
+            smashed: None,
             arena: String::new(),
             lights: vec![],
         };
@@ -786,6 +791,7 @@ impl View {
                 .is_some_and(|n| scenery::night(&self.arena, n).is_some() || scenery::dark(&self.arena, n).is_some());
             let slim = stage::slim(vertices).filter(|_| ring && !rigid && !moving && object.is_some());
             let glass = object.is_some_and(|n| extras::glass(&self.arena, n));
+            let flies = object.filter(|n| extras::flies(&self.arena, *n));
             let start = self.meshes.len() as u32;
             let clear = p.texture.and_then(|i| model.images.get(i)).is_some_and(|t| stage::clear(&t.rgba));
             if ring
@@ -818,6 +824,7 @@ impl View {
                             levels: levels.clone(),
                             night: None,
                             glass,
+                            flies,
                         });
                     }
                 }
@@ -846,11 +853,19 @@ impl View {
                 ensure!(scene::mesh(id, material, surface, moves, vertices, &local), "Mesh rejected");
                 self.meshes.push(id);
                 let (points, moves) = (vertices.to_vec(), does.clone());
-                self.scenery.push(Thing { id, points, moves, levels: levels.clone(), night: Some(true), glass: false });
+                self.scenery.push(Thing {
+                    id,
+                    points,
+                    moves,
+                    levels: levels.clone(),
+                    night: Some(true),
+                    glass: false,
+                    flies,
+                });
             }
             if ring && (!does.is_empty() || glass || travels || night.is_some() || dark.is_some()) {
                 let night = night.or(dark.map(|_| false));
-                self.scenery.push(Thing { id, points: vertices.to_vec(), moves: does, levels, night, glass });
+                self.scenery.push(Thing { id, points: vertices.to_vec(), moves: does, levels, night, glass, flies });
             }
             let twin = twin(&model, tex);
             parts.push(Part { id, vertices: range, material, surface, indices: local, cap, twin });
@@ -922,7 +937,8 @@ impl View {
             self.fx.air(level, self.ground.levels[level].origin);
         }
         for thing in &self.scenery {
-            if thing.moves.is_empty() {
+            let flies = thing.flies.filter(|_| self.smashed.is_some());
+            if thing.moves.is_empty() && flies.is_none() {
                 if new {
                     scene::mesh_move(thing.id, &thing.points);
                 }
@@ -991,6 +1007,13 @@ impl View {
                 };
                 for p in &mut points {
                     p.pos = (middle + turn * (Vec3::from(p.pos) - middle)).into();
+                }
+            }
+            let origin = self.ground.levels[self.level].origin;
+            let flight = flies.and_then(|n| extras::flight(n, middle + origin, self.smashed.as_ref()));
+            if let Some((at, turn)) = flight {
+                for p in &mut points {
+                    p.pos = (at - origin + turn * (Vec3::from(p.pos) - middle)).into();
                 }
             }
             scene::mesh_move(thing.id, &points);
@@ -1399,25 +1422,29 @@ impl View {
                 self.fx.stamp(origin);
             }
             let shattered = game.round.ground.levels[self.level].shattered();
-            if shattered && self.broken.is_none() {
-                self.broken = Some(extras::Broken { at: extras::CASE, below: false, since: 0. });
+            if shattered && self.smashed.is_none() {
+                let falls = |p: &&crate::spar::Player| matches!(p.motion, Motion::Fall | Motion::Launch);
+                let who = game.round.players.iter().filter(falls).map(|p| origin + world(p.pos, 0.));
+                let gap = |p: &Vec3| p.distance_squared(extras::smash(&self.arena, *p, 0).at);
+                let who = who.min_by(|a, b| gap(a).total_cmp(&gap(b))).unwrap_or_default();
+                self.smashed = Some(extras::smash(&self.arena, who, self.tick));
                 self.fx.glass(origin);
-                crate::sound::broken(&self.arena, false).into_iter().for_each(crate::sound::Call::play);
+                crate::sound::smashed(&self.arena).play();
+            } else if let Some(b) = &mut self.smashed {
+                b.since += steps as f32;
             }
+            // It is whole again when the next round begins.
+            self.smashed = self.smashed.take().filter(|_| shattered || self.level > 0 && game.round.ticks > 0);
             self.broken = match (&game.round.plunge, self.broken.take()) {
-                // It is whole again when the next round begins.
-                (_, Some(b)) if self.arena == "beetlelair" => {
-                    (game.round.ticks > 0).then_some(extras::Broken { since: b.since + steps as f32, ..b })
-                }
                 (Some(f), None) if f.through(&game.round.players[f.who]) => {
                     let at = origin + crate::ring::world(game.round.players[f.who].pos, 0.);
-                    Some(extras::Broken { at, below: false, since: 0. })
+                    Some(extras::Broken::floor(at, false))
                 }
                 (_, Some(b)) if !b.below && self.level > 0 => {
                     // They come down where a fight would begin there, not under the hole.
                     let at = game.round.plunge.as_ref().map(|f| game.round.players[f.who].pos);
                     let at = at.map_or(b.at, |p| origin + crate::ring::world(p, 0.));
-                    Some(extras::Broken { at, below: true, since: 0. })
+                    Some(extras::Broken::floor(at, true))
                 }
                 (None, Some(_)) if self.level == 0 => None,
                 (_, b) => b.map(|b| extras::Broken { since: b.since + steps as f32, ..b }),
@@ -1427,7 +1454,9 @@ impl View {
                     stands.swing(&fighters, origin);
                 }
                 let light = (self.level, self.lights.get(self.level));
-                if stands.show(self.tick, stamp, self.broken.as_ref(), origin, light) {
+                let glass = matches!(stands.extra.does, extras::Does::Shards(_) | extras::Does::Pebbles(_));
+                let broken = if glass { &self.smashed } else { &self.broken };
+                if stands.show(self.tick, stamp, broken.as_ref(), origin, light) {
                     for (id, points) in &stands.parts {
                         scene::mesh_move(*id, &stands.points[points.clone()]);
                     }
@@ -1499,7 +1528,12 @@ impl View {
         let mut gone: Vec<_> = self
             .scenery
             .iter()
-            .filter(|t| !t.levels[self.level] || other(t.night) || t.glass && self.broken.is_some())
+            .filter(|t| {
+                let flies = t.flies.filter(|_| self.level == 0 && self.smashed.is_some());
+                let there = flies
+                    .map_or(t.levels[self.level], |n| extras::flight(n, Vec3::ZERO, self.smashed.as_ref()).is_some());
+                !there || other(t.night) || t.glass && self.smashed.is_some()
+            })
             .map(|t| t.id)
             .collect();
         for stands in self.extras.iter().filter(|s| other(s.extra.night)) {

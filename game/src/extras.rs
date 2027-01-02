@@ -32,13 +32,91 @@ pub enum Does {
     Splinters(u32),
     /// A piece of the beetles' glass case.
     Shards(usize),
+    /// A pebble out of the Red Dragon's gem.
+    Pebbles(usize),
 }
 
 /// The glass case in the Beetle Lair.
 pub const CASE: Vec3 = Vec3::new(-1., 0., 1.85);
-/// The objects that are its glass.
+/// The objects that are its glass, and the gem of the Red Dragon.
 pub fn glass(arena: &str, object: u32) -> bool {
-    arena == "beetlelair" && matches!(object, 9..=11)
+    arena == "beetlelair" && matches!(object, 9..=11) || arena == "reddragon" && object == 15
+}
+
+/// What of the gem flies apart: the object, how high it begins, how far out, how fast it goes up and out, how far off
+/// the way of whoever broke it, and what pulls it down.
+const GEM: [(u32, [f32; 6]); 12] = [
+    (150, [2.55, 1.08, 0.02, 0.32, 0.314, 0.008]),
+    (151, [2.25, 1.26, 0., 0.32, -0.286, 0.008]),
+    (152, [1.25, 0.6, 0., 0.11, 0.524, 0.006]),
+    (149, [1.45, 0.6, 0., 0.1, -0.698, 0.006]),
+    (154, [3.65, 1.2, 0.02, 0.08, 0.314, 0.006]),
+    (157, [3.25, 1.2, 0.02, 0.13, -0.314, 0.006]),
+    (146, [0.45, 0.06, 0., 0.06, 0.314, 0.005]),
+    (148, [0.25, 0.06, 0., 0.03, -0.314, 0.006]),
+    (160, [1.15, 1., 0., 0.03, 0., 0.006]),
+    (153, [0.65, 0.6, 0.02, 0.25, 0., 0.006]),
+    (156, [0., 1., 0., 0.13, 0., 0.003]),
+    (155, [0., 1.2, 0., 0.18, 0., 0.003]),
+];
+const SWORD: u32 = 16;
+const AURA: u32 = 14;
+/// How fast the gem turned.
+const TURNS: f32 = 0.02;
+const PEBBLES: usize = 36;
+
+/// A piece of the gem: its place a while after it broke, and when it comes down.
+fn chunk(n: usize, way: f32, t: f32) -> (Vec3, f32) {
+    let [high, from, up, out, off, pull] = GEM[n].1;
+    let lands = (up + (up * up + 2. * pull * high).sqrt()) / pull;
+    let t = t.min(lands);
+    let side = Quat::from_rotation_y(way + off) * Vec3::X;
+    (side * (from + out * t) + Vec3::Y * (high + up * t - pull * 0.5 * t * t).max(0.), lands)
+}
+
+/// Whether the gem's break moves an object.
+pub fn flies(arena: &str, object: u32) -> bool {
+    arena == "reddragon" && (matches!(object, SWORD | AURA) || GEM.iter().any(|g| g.0 == object))
+}
+
+/// Where such an object has its middle, and its turn on top of its own, or none if it isn't there.
+// shortcut: how the pieces tumble is made by eye
+pub fn flight(object: u32, middle: Vec3, broken: Option<&Broken>) -> Option<(Vec3, Quat)> {
+    let Some(b) = broken.filter(|b| !b.below) else { return (object == SWORD).then_some((middle, Quat::IDENTITY)) };
+    if matches!(object, SWORD | AURA) {
+        // It rises, slower and slower, then sinks back into the hands.
+        let went = |speed: f32, slows: f32, t: f32| speed * slows * (1. - slows.powf(t)) / (1. - slows);
+        let high = went(0.2, 0.9, b.since.min(60.)) - went(0.2, 0.93, (b.since - 60.).clamp(0., 75.));
+        return (object == SWORD || b.since > 60.).then_some((middle.with_y(middle.y + high), Quat::IDENTITY));
+    }
+    let n = GEM.iter().position(|g| g.0 == object)?;
+    let (at, lands) = chunk(n, b.way, b.since);
+    let spin = b.since * 0.07;
+    (b.since < lands).then(|| (b.at + at, Quat::from_euler(EulerRot::YXZ, b.turn, spin, spin * 0.6)))
+}
+
+/// A pebble: it jumps up where a piece of the gem bursts.
+fn pebble(n: usize, broken: &Broken) -> Option<Mat4> {
+    let any = |k: usize| ((n * 7 + k) as f32 * 12.9898).sin().mul_add(43758.547, 0.).rem_euclid(1.);
+    let (at, lands) = chunk(n % GEM.len(), broken.way, f32::INFINITY);
+    let t = broken.since - lands;
+    if !(0. ..80.).contains(&t) {
+        return None;
+    }
+    let (up, side) = (0.05 + 0.04 * any(1), Quat::from_rotation_y(any(0) * PI * 2.) * Vec3::X);
+    let flown = t.min(up / 0.002);
+    let pos = broken.at + at.with_y(0.04) + side * (0.02 + 0.03 * any(2)) * flown;
+    let pos = pos + Vec3::Y * (up * flown - 0.002 * flown * flown);
+    let size = (0.3 + 0.7 * any(3)) * (1. - (t - 60.) / 20.).clamp(0., 1.);
+    let turn = Quat::from_euler(EulerRot::YXZ, any(4) * 6., flown * 0.15, flown * 0.1);
+    Some(Mat4::from_scale_rotation_translation(Vec3::splat(size), turn, pos))
+}
+
+/// Something of glass that breaks now, by whoever comes from there.
+pub fn smash(arena: &str, from: Vec3, tick: u32) -> Broken {
+    let at = if arena == "beetlelair" { CASE } else { Vec3::ZERO };
+    let way = (at - from).with_y(0.).normalize_or(Vec3::X);
+    Broken { at, below: false, since: 0., way: (-way.z).atan2(way.x), turn: tick as f32 * TURNS }
 }
 
 /// Its pieces: how high each begins, how far out, how fast it goes up and out, and which way.
@@ -89,6 +167,15 @@ pub struct Broken {
     pub at: Vec3,
     pub below: bool,
     pub since: f32,
+    /// The way of whoever broke it, and how far it had turned.
+    pub way: f32,
+    pub turn: f32,
+}
+
+impl Broken {
+    pub fn floor(at: Vec3, below: bool) -> Self {
+        Self { at, below, since: 0., way: 0., turn: 0. }
+    }
 }
 
 /// The ceiling over the cellar of the slaughterhouse.
@@ -178,6 +265,9 @@ pub fn of(arena: &str) -> Vec<Extra> {
     if arena == "beetlelair" {
         let add = |n| extra("beetlelair", "BUGGLASS", [0.; 3], [0., 0.], Does::Shards(n), None);
         all.extend((0..SHARDS.len()).map(add));
+    }
+    if arena == "reddragon" {
+        all.extend((0..PEBBLES).map(|n| extra("reddragon", "GEMPEBBLE", [0.; 3], [0., 0.], Does::Pebbles(n), None)));
     }
     if arena == "slaughterhouse" {
         let mut add = |model, does| all.push(extra("slaughterhouse", model, [0.; 3], [0., 0.], does, None));
@@ -405,6 +495,7 @@ impl Stands {
                 Some(b) => shard(n, b),
                 None => Mat4::from_scale(Vec3::ZERO),
             },
+            Does::Pebbles(n) => broken.and_then(|b| pebble(n, b)).unwrap_or(Mat4::from_scale(Vec3::ZERO)),
             Does::Stamps => upright(Vec3::Y * stamping(stamp).0, turn),
             Does::Rides(n, stamped) => {
                 let places = n as f32 + stamping(stamp).1 - if stamped { 2. } else { 0. };
@@ -498,7 +589,7 @@ mod tests {
     #[test]
     fn the_glass_flies_off_and_comes_to_lie() {
         for (n, piece) in SHARDS.iter().enumerate() {
-            let at = |since| shard(n, &Broken { at: CASE, below: false, since }).w_axis.truncate();
+            let at = |since| shard(n, &Broken { since, ..Broken::floor(CASE, false) }).w_axis.truncate();
             assert!((at(0.).y - piece[0]).abs() < 1e-4 && at(0.).distance(CASE) < 1.6);
             assert_eq!((at(90.).y, at(90.)), (0.03, at(120.)));
         }
@@ -506,10 +597,29 @@ mod tests {
     }
 
     #[test]
+    fn the_gem_flies_apart_and_its_sword_sinks_back() {
+        // Who comes from the left breaks it to the right.
+        let broken = |since| Broken { since, ..smash("reddragon", Vec3::new(-2., 0., 0.), 0) };
+        let middle = Vec3::Y * 2.16;
+        for (object, piece) in GEM {
+            assert!(flies("reddragon", object) && flight(object, middle, None).is_none());
+            // (two of them begin on the floor, and burst at once)
+            assert!(
+                piece[0] == 0. || flight(object, middle, Some(&broken(1.))).is_some_and(|f| f.0.x > 0. && f.0.y < 3.8)
+            );
+            assert!(flight(object, middle, Some(&broken(90.))).is_none());
+        }
+        let sword = |since| flight(SWORD, middle, Some(&broken(since))).map_or(0., |f| f.0.y);
+        assert!(sword(60.) > 3.8 && (1.2..1.5).contains(&sword(500.)));
+        assert!(flight(AURA, middle, Some(&broken(30.))).is_none() && flight(AURA, middle, None).is_none());
+        assert!((0..PEBBLES).all(|n| (0..200).any(|t| pebble(n, &broken(t as f32)).is_some())));
+    }
+
+    #[test]
     fn boards_jump_out_of_a_broken_floor_and_down_from_its_ceiling() {
         let at = Vec3::new(2., 0., 1.);
         for n in 0..BOARDS {
-            let high = |below, since| splinter(n, &Broken { at, below, since }).w_axis.y;
+            let high = |below, since| splinter(n, &Broken { since, ..Broken::floor(at, below) }).w_axis.y;
             assert!(high(false, 10.) > 0.5 && high(false, 90.) < -5.);
             assert!(high(true, 0.) == CEILING && high(true, 10.) < CEILING);
         }

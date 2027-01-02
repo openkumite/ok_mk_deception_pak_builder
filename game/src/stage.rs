@@ -4,7 +4,7 @@ use kumite_assets::console::formats::gltf_model::{self, ModelData, Prim};
 use kumite_sdk::scene::Vertex;
 
 use crate::ground::Level;
-use crate::{scenery, walls};
+use crate::{extras, scenery, walls};
 
 /// What the program places, or shows only at times, in arenas whose scripts do not say so. It takes the same space as
 /// the ring.
@@ -149,7 +149,9 @@ pub fn place(id: &str, models: &mut [ModelData], places: &[Vec3], ambient: [f32;
         let objects: Vec<_> = model.prims.iter().map(|p| object(model, p)).collect();
         for (p, object) in model.prims.iter_mut().zip(objects) {
             let gone = object.is_some_and(|n| {
-                !walls::instead(id, n) && (0..places.len()).all(|level| scenery::hidden(id, level, n))
+                !walls::instead(id, n)
+                    && !extras::flies(id, n)
+                    && (0..places.len()).all(|level| scenery::hidden(id, level, n))
             });
             let name = p.texture.and_then(|i| model.images.get(i)).map_or("", |t| t.name.as_str());
             let first = p.first_index as usize;

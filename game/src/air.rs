@@ -147,9 +147,15 @@ const STAMPS: &[(&str, &[&str])] = &[(
     ],
 )];
 
-/// What flies when the glass case of the beetles breaks, and where.
-pub const GLASS: &[(&str, Vec3)] =
-    &[("glassbreak", Vec3::new(-0.8, 2., 1.99)), ("dust_small_gnd_pnd", Vec3::new(-1., 0.1, 1.9))];
+/// What flies when the glass case of the beetles breaks, or the gem, and where.
+const GLASS: &[(&str, &[(&str, Vec3)])] = &[
+    ("beetlelair", &[("glassbreak", Vec3::new(-0.8, 2., 1.99)), ("dust_small_gnd_pnd", Vec3::new(-1., 0.1, 1.9))]),
+    ("reddragon", &[("glassbreak", Vec3::new(0., 2., 0.))]),
+];
+
+pub fn glass(arena: &str) -> &'static [(&'static str, Vec3)] {
+    GLASS.iter().find(|g| g.0 == arena).map_or(&[], |g| g.1)
+}
 
 fn named(table: &'static [(&str, &[&'static str])], arena: &str) -> &'static [&'static str] {
     table.iter().find(|t| t.0 == arena).map_or(&[], |t| t.1)
@@ -183,7 +189,7 @@ pub fn of(arena: &str, level: usize) -> impl Iterator<Item = (&'static str, Vec3
 /// Whether an arena uses an effect of its script at all: the others are not loaded.
 pub fn uses(arena: &str, effect: &str) -> bool {
     [LANDS, BREAKS, BURNS, STAMPS].iter().any(|t| named(t, arena).contains(&effect))
-        || arena == "beetlelair" && GLASS.iter().any(|g| g.0 == effect)
+        || glass(arena).iter().any(|g| g.0 == effect)
         || ALL.iter().any(|a| a.0 == arena && a.1.iter().any(|a| a.effect == effect))
 }
 

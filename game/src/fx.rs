@@ -390,9 +390,10 @@ impl Fx {
         }
     }
 
-    /// The glass case of the beetles has broken.
+    /// The glass case of the beetles, or the gem, has broken.
     pub fn glass(&mut self, origin: Vec3) {
-        for (name, at) in air::GLASS {
+        let arena = self.arena.clone();
+        for (name, at) in air::glass(&arena) {
             self.start(STAGE, name, At::Place(*at - origin), 1.);
         }
     }
