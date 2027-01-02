@@ -210,6 +210,7 @@ pub fn copies(arena: &str, object: u32) -> Vec<[f32; 3]> {
         ("thepit", 30) => {
             (0..24).map(|n| [-33.85 + 14.1 * (n / 4) as f32, -25.015, -23.963 + 15.5 * (n % 4) as f32]).collect()
         }
+        ("beetlelair", crate::swarm::BEETLE) => vec![[0.; 3]; crate::swarm::ALL],
         ("thepit", 31..=33) => BODIES[object as usize - 31].to_vec(),
         _ => vec![],
     }

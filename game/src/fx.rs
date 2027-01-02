@@ -390,6 +390,11 @@ impl Fx {
         }
     }
 
+    /// A beetle was trodden on.
+    pub fn splat(&mut self, at: Vec3) {
+        self.start(STAGE, air::SPLAT, At::Place(at), 1.);
+    }
+
     /// The glass case of the beetles, or the gem, has broken.
     pub fn glass(&mut self, origin: Vec3) {
         let arena = self.arena.clone();

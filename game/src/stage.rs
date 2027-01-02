@@ -17,7 +17,7 @@ fn loose(id: &str, object: Option<u32>, name: &str, count: u32) -> bool {
         (id, object),
         ("lower_mines", Some(47..=50)) | ("darkprison", Some(152 | 153)) | ("slaughterhouse", Some(9))
     ) || ["kon_z_", "dka_artifact", "yy_b_dock", "dka_claw"].iter().any(|s| name.starts_with(s))
-        || matches!(name, "bl_beetle" | "bl_hole2" | "bl_thoraxe" | "good_warning" | "bad_warning" | "dka_gem")
+        || matches!(name, "bl_hole2" | "bl_thoraxe" | "good_warning" | "bad_warning" | "dka_gem")
         || matches!(name, "cy_shadow" | "cp_bladed" | "yy_g_boat" | "st_bolt" | "st_electric" | "warhammer")
         || name == "lm_rock1" && count < 150
 }
@@ -187,7 +187,8 @@ pub fn place(id: &str, models: &mut [ModelData], places: &[Vec3], ambient: [f32;
                     }
                 }
             }
-            for t in kept[from..].as_chunks::<3>().0 {
+            let floor = !crate::swarm::is(id, object);
+            for t in kept[from..].as_chunks::<3>().0.iter().filter(|_| floor) {
                 let t = t.map(|i| stands[i as usize]);
                 if t[0].distance(t[1]) == 0. {
                     continue;

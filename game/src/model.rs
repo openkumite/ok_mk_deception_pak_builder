@@ -22,6 +22,7 @@ use crate::moves::{self, Moves};
 use crate::shelf::{Kit, Shelf, twin};
 use crate::spar::{DUSK, Finisher, INTRO, Motion, Player, Spar};
 use crate::stage::{self, Storm};
+use crate::swarm::{self, Giant, Swarm};
 use crate::walls;
 
 struct Part {
@@ -412,6 +413,8 @@ pub struct View {
     extras: Vec<Stands>,
     /// The floor that broke last.
     broken: Option<extras::Broken>,
+    /// The beetles, their mesh, and the corners of all of them, each about its own middle.
+    swarm: Option<(Swarm, u32, Vec<Vertex>)>,
     /// How far the wheels of the grinder have turned.
     wheels: f32,
     /// Something of glass that broke.
@@ -476,6 +479,7 @@ impl View {
             walls: vec![],
             extras: vec![],
             broken: None,
+            swarm: None,
             wheels: 0.,
             smashed: None,
             arena: String::new(),
@@ -792,7 +796,8 @@ impl View {
             let wall = object.filter(|n| ring && walls::changes(&self.arena, *n));
             let changes = object
                 .is_some_and(|n| scenery::night(&self.arena, n).is_some() || scenery::dark(&self.arena, n).is_some());
-            let slim = stage::slim(vertices).filter(|_| ring && !rigid && !moving && object.is_some());
+            let beetles = ring && !rigid && swarm::is(&self.arena, object);
+            let slim = stage::slim(vertices).filter(|_| ring && !rigid && !moving && object.is_some() && !beetles);
             let glass = object.is_some_and(|n| extras::glass(&self.arena, n));
             let flies = object.filter(|n| extras::flies(&self.arena, *n));
             let start = self.meshes.len() as u32;
@@ -802,7 +807,7 @@ impl View {
                 && !moving
                 && surface == Surface::Scenery
                 && does.is_empty()
-                && !(changes || clear)
+                && !(changes || clear || beetles)
                 && stage::solid(tex)
                 && stage::stands(vertices, &self.ground.levels)
             {
@@ -866,7 +871,12 @@ impl View {
                     flies,
                 });
             }
-            if ring && (!does.is_empty() || glass || travels || night.is_some() || dark.is_some()) {
+            if beetles {
+                let mut corners = vertices.to_vec();
+                let first = self.ground.levels[0].origin;
+                corners.iter_mut().for_each(|v| v.pos = (Vec3::from(v.pos) + first).into());
+                self.swarm = Some((Swarm::new(0), id, corners));
+            } else if ring && (!does.is_empty() || glass || travels || night.is_some() || dark.is_some()) {
                 let night = night.or(dark.map(|_| false));
                 self.scenery.push(Thing { id, points: vertices.to_vec(), moves: does, levels, night, glass, flies });
             }
@@ -1022,6 +1032,40 @@ impl View {
             }
             scene::mesh_move(thing.id, &points);
         }
+    }
+
+    /// The beetles go on.
+    fn crawl(&mut self, game: &Spar, steps: u32, origin: Vec3) {
+        let Some((swarm, mesh, corners)) = &mut self.swarm else { return };
+        if swarm.level() != self.level || game.round.ticks == 0 && swarm.hurt() {
+            *swarm = Swarm::new(self.level);
+        }
+        let smashed = self.smashed.is_some();
+        if swarm.smashed && !smashed && self.level == 0 {
+            *swarm = Swarm::new(0);
+        }
+        let giants: Vec<_> = (self.animated.iter().enumerate())
+            .take(game.round.players.len())
+            .map(|(i, a)| {
+                let joint = |n| a.frame(n).w_axis.truncate() + origin;
+                let at = Actor::of(game, i).place().w_axis.truncate() + origin;
+                Giant { at, feet: [10, 11].map(joint), body: [3, 9].map(joint) }
+            })
+            .collect();
+        for _ in 0..steps {
+            for (at, heard) in swarm.step(&giants, smashed, self.ground.levels[self.level].origin) {
+                self.fx.splat(at - origin);
+                if heard {
+                    crate::sound::squashed().play();
+                }
+            }
+        }
+        let each = (corners.len() / swarm::ALL).max(1);
+        let mut points = corners.clone();
+        for (i, p) in points.iter_mut().enumerate() {
+            p.pos = (swarm.put(i / each, p.pos.into()) - origin).into();
+        }
+        scene::mesh_move(*mesh, &points);
     }
 
     pub fn configure(&self, game: &mut Spar) {
@@ -1439,6 +1483,7 @@ impl View {
             } else if let Some(b) = &mut self.smashed {
                 b.since += steps as f32;
             }
+            self.crawl(game, steps, origin);
             // It is whole again when the next round begins.
             self.smashed = self.smashed.take().filter(|_| shattered || self.level > 0 && game.round.ticks > 0);
             self.broken = match (&game.round.plunge, self.broken.take()) {

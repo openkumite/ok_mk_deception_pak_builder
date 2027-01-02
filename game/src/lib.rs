@@ -16,6 +16,7 @@ mod scenery;
 pub mod shelf;
 pub mod sound;
 pub mod stage;
+mod swarm;
 mod walls;
 use online::Online;
 use roster::{
