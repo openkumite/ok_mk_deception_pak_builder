@@ -1,50 +1,39 @@
 //! The arenas as the disc has them, made fit to fight in, for this game and for others.
 use glam::{Quat, Vec3};
-use kumite_assets::console::formats::gltf_model::{self, ModelData};
+use kumite_assets::console::formats::gltf_model::{self, ModelData, Prim};
 use kumite_sdk::scene::Vertex;
 
-/// What the program places, or shows only at times. It takes the same space as the ring.
-fn loose(name: &str, count: u32) -> bool {
-    ["kon_z_", "dka_artifact", "yy_b_", "dka_claw", "zone_"].iter().any(|s| name.starts_with(s))
-        || name.contains("_mrbl_")
-        || matches!(
-            name,
-            "bl_beetle"
-                | "bl_hole2"
-                | "bl_thoraxe"
-                | "good_warning"
-                | "bad_warning"
-                | "dka_gem"
-                | "cy_shadow"
-                | "cp_bladed"
-                | "yy_g_boat"
-                | "st_bolt"
-                | "st_electric"
-                | "warhammer"
-        )
+use crate::scenery;
+
+/// What the program places, or shows only at times, in arenas whose scripts do not say so. It takes the same space as
+/// the ring.
+fn loose(id: &str, object: Option<u32>, name: &str, count: u32) -> bool {
+    // The pieces of a fence, of the cells and of the blood are where the arena's middle is.
+    matches!(
+        (id, object),
+        ("lower_mines", Some(47..=50)) | ("darkprison", Some(152 | 153)) | ("slaughterhouse", Some(9))
+    ) || ["kon_z_", "dka_artifact", "yy_b_", "dka_claw"].iter().any(|s| name.starts_with(s))
+        || matches!(name, "bl_beetle" | "bl_hole2" | "bl_thoraxe" | "good_warning" | "bad_warning" | "dka_gem")
+        || matches!(name, "cy_shadow" | "cp_bladed" | "yy_g_boat" | "st_bolt" | "st_electric" | "warhammer")
         || name == "lm_rock1" && count < 150
 }
 
-/// The console doubles the light baked into its scenery, where the converted colours stop at one. The dark stages
-/// get it back here, by how dark they are about the ring.
-fn expose(models: &mut [ModelData]) {
-    let still = models.iter().filter(|m| m.joints.is_empty());
-    let near = still.flat_map(|m| &m.vertices).filter(|v| Vec3::from(v.pos).length_squared() < 15f32.powi(2));
-    let (sum, count) = near.fold((0., 0.), |(sum, n), v| (sum + light(v.color), n + 1.));
-    // Twice the light is four times the squared value kept here.
-    let gain = (0.62 / (sum / f32::max(count, 1.)).max(0.01)).clamp(1., 1.9).powi(2);
+/// The number that the arena's script has for an object.
+pub fn object(model: &ModelData, p: &Prim) -> Option<u32> {
+    model.prim_node(p).rsplit_once('#')?.1.parse().ok()
+}
+
+/// What is painted on the scenery and what the arena gives all of it, doubled as on the console, and at most full.
+fn light(models: &mut [ModelData], ambient: [f32; 3]) {
     for v in models.iter_mut().filter(|m| m.joints.is_empty()).flat_map(|m| &mut m.vertices) {
-        // Pure white is no baked light at all: skies, fires and glass.
+        // Pure white is no painted light at all: skies, fires and glass.
         if v.color[..3] != [1.; 3] {
-            for c in &mut v.color[..3] {
-                *c = (*c * gain).min(1.7);
+            for (c, a) in v.color.iter_mut().zip(ambient) {
+                // (kept squared, as the view takes it)
+                *c = (2. * (c.max(0.).powf(1. / 2.2) + a)).min(1.).powi(2);
             }
         }
     }
-}
-
-fn light([r, g, b, _]: [f32; 4]) -> f32 {
-    (r.max(0.).sqrt() + g.max(0.).sqrt() + b.max(0.).sqrt()) / 3.
 }
 
 /// Puts the ring of an arena at the origin, in the light it has on the console, with nothing in the way. Gives the
@@ -57,12 +46,12 @@ pub fn tidy(id: &str, models: &mut [ModelData]) -> Vec<[Vec3; 3]> {
         "beetlelair" => Vec3::new(-1., 0., 6.5),
         _ => Vec3::ZERO,
     };
-    place(models, &[origin]).pop().unwrap_or_default()
+    place(id, models, &[origin], [0.; 3]).pop().unwrap_or_default()
 }
 
 /// Puts the first of these places at the origin. Gives the triangles of the floor at each, about it.
-pub fn place(models: &mut [ModelData], places: &[Vec3]) -> Vec<Vec<[Vec3; 3]>> {
-    expose(models);
+pub fn place(id: &str, models: &mut [ModelData], places: &[Vec3], ambient: [f32; 3]) -> Vec<Vec<[Vec3; 3]>> {
+    light(models, ambient);
     let first = places.first().copied().unwrap_or_default();
     let mut floors = vec![vec![]; places.len()];
     for model in models {
@@ -76,29 +65,25 @@ pub fn place(models: &mut [ModelData], places: &[Vec3]) -> Vec<Vec<[Vec3; 3]>> {
             }
         }
         let (all, mut kept) = (std::mem::take(&mut model.indices), vec![]);
-        for p in &mut model.prims {
+        let objects: Vec<_> = model.prims.iter().map(|p| object(model, p)).collect();
+        for (p, object) in model.prims.iter_mut().zip(objects) {
+            let gone = object.is_some_and(|n| (0..places.len()).all(|level| scenery::hidden(id, level, n)));
             let name = p.texture.and_then(|i| model.images.get(i)).map_or("", |t| t.name.as_str());
             let first = p.first_index as usize;
             let indices = all.get(first..first + p.count as usize).unwrap_or_default();
             let from = kept.len();
-            if let (Some(&low), Some(&high), false) = (indices.iter().min(), indices.iter().max(), loose(name, p.count))
+            if let (Some(&low), Some(&high), false) =
+                (indices.iter().min(), indices.iter().max(), gone || loose(id, object, name, p.count))
             {
                 let range = low as usize..high as usize + 1;
-                let points = &stands[range.clone()];
-                // A prop the disc leaves at the origin goes as a whole, with what of it lies on the floor.
-                let wide = points.iter().map(|v| v.x.hypot(v.z)).fold(0., f32::max);
-                let tall = points.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v.y), b.max(v.y)));
-                let solid = tall.1 > 0.02 || wide < 1. && tall.0 < -0.1 && tall.1 > -0.01;
-                if !(wide < 3.8 && tall.0 < 3. && solid) {
-                    // The outer walls of the Dragon King's hall carry no light: they get what the rest of it has.
-                    let wall = ["dka_marble", "dka_pillar", "dka_window"].iter().any(|w| name.starts_with(w));
-                    let vertices = &mut model.vertices[range];
-                    if wall && vertices.iter().all(|v| v.color[..3] == [1.; 3]) {
-                        vertices.iter_mut().for_each(|v| v.color[..3].fill(0.12 * 0.12));
-                    }
-                    let corners = |t: &[u32; 3]| t.map(|i| stands[i as usize]);
-                    kept.extend(clear(indices, &corners, name == "st_lightning01").flatten());
+                // The outer walls of the Dragon King's hall carry no light: they get what the rest of it has.
+                let wall = ["dka_marble", "dka_pillar", "dka_window"].iter().any(|w| name.starts_with(w));
+                let vertices = &mut model.vertices[range];
+                if wall && vertices.iter().all(|v| v.color[..3] == [1.; 3]) {
+                    vertices.iter_mut().for_each(|v| v.color[..3].fill(0.12 * 0.12));
                 }
+                let corners = |t: &[u32; 3]| t.map(|i| stands[i as usize]);
+                kept.extend(clear(indices, &corners, name == "st_lightning01").flatten());
             }
             for t in kept[from..].as_chunks::<3>().0 {
                 let t = t.map(|i| stands[i as usize]);

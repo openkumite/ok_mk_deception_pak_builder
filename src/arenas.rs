@@ -1,8 +1,8 @@
 //! What the arenas are made of beside their pictures: the walls and floors that hold the fighters, the levels with the
-//! places they start at, the zones of the traps, and the scenery that scrolls. From the collision meshes and the
+//! places they start at, and the zones of the traps. From the collision meshes and the
 //! numbers of the arenas' scripts, written as `arenas.json`. The traps themselves are the game's own (`trap.rs`).
 
-use crate::fights::{Script, calls, script, word};
+use crate::fights::{Script, Table, calls, script, word};
 use anyhow::{Context, Result, ensure};
 use ok_converter_common::io::DiscFile;
 use ok_mk_deception_converter::archive::{Archive, Pak, entries};
@@ -19,8 +19,6 @@ const ACROSS: u32 = 0x2e2;
 const ALONG: u32 = 0x2e3;
 const TURN: u32 = 0x2e4;
 const RADIUS: u32 = 0x2e6;
-/// Makes an object's picture scroll.
-const SCROLL: u32 = 0x306;
 /// What a call is given that the script works out while it runs.
 const WORKED_OUT: u32 = 0xbaba_baba;
 
@@ -86,6 +84,41 @@ fn levels(s: &Script) -> Vec<Value> {
         .collect()
 }
 
+/// Of every level: the light that all of its scenery gets, the light of the fighters, `[red, green, blue, pitch, turn]`
+/// of the two that shine on them from a side, and the shadow's `[strength, pitch, turn]`.
+fn lights(s: &Script) -> Vec<Value> {
+    const AMBIENT: u32 = 1;
+    const DIRECTED: u32 = 3;
+    let table = s.tables.iter().find(|t| t.name.ends_with("_levels") && t.words.len() % LEVEL == 1);
+    let rows = table.map_or(&[][..], |t| &t.words[1..]).as_chunks::<LEVEL>().0.iter();
+    // A table begins with its number, by which others name it.
+    let of = |number: u32| s.tables.iter().filter(move |t| number != 0 && t.words.first() == Some(&number));
+    let list = |set: u32, kind: u32| {
+        let named = of(set).flat_map(|t| &t.words[1..]).flat_map(|n| of(*n));
+        named.filter(move |t| t.words.get(1) == Some(&kind) && t.words.len() >= 8).collect::<Vec<_>>()
+    };
+    let color = |t: &&Table| [4, 5, 6].map(|i| f64::from(float(t.words[i])));
+    let ambient = |set: u32| {
+        list(set, AMBIENT).iter().map(color).fold([0.; 3], |sum, c| [sum[0] + c[0], sum[1] + c[1], sum[2] + c[2]])
+    };
+    rows.filter(|row| row[3..18].iter().any(|w| *w != 0))
+        .map(|row| {
+            let directed = list(row[20], DIRECTED);
+            let directed = directed.iter().filter(|t| t.words.len() >= 10).map(|t| {
+                let [r, g, b] = color(t);
+                [r, g, b, float(t.words[8]).into(), float(t.words[9]).into()]
+            });
+            let shadow = [21, 22, 23].map(|i| f64::from(float(row[i])));
+            json!({
+                "scenery": ambient(row[18]),
+                "fighters": ambient(row[20]),
+                "directed": directed.take(2).collect::<Vec<[f64; 5]>>(),
+                "shadow": shadow,
+            })
+        })
+        .collect()
+}
+
 /// The zones that scripts give by plain numbers. `check` is the function that says whether a blow there is one into
 /// the trap, `least` the weakest blow that is.
 fn zones(s: &Script) -> Vec<Value> {
@@ -123,12 +156,6 @@ fn zones(s: &Script) -> Vec<Value> {
     out.into_iter().filter(|z| z.contains_key("at")).map(Value::Object).collect()
 }
 
-/// `[object, u, v]`: how far its picture goes in a tick.
-fn scrolls(s: &Script) -> Vec<Value> {
-    let all = s.functions.iter().flat_map(|f| calls(&f.1)).filter(|c| c.0 == SCROLL && c.1.len() == 6);
-    all.filter(|c| !c.1[..3].contains(&WORKED_OUT)).map(|c| json!([c.1[0], float(c.1[1]), float(c.1[2])])).collect()
-}
-
 /// The arena's own script: the one that has its levels.
 fn own(b: &[u8]) -> Result<Option<Script>> {
     let scripts = entries(b, 0)?.into_iter().filter(|e| !e.data.starts_with(b" CES"));
@@ -149,7 +176,7 @@ pub fn convert(disc: &dyn DiscFile, files: &dyn Vfs) -> Result<()> {
         let (walls, floors) = collision(&Archive::parse(&entry.name, &bytes)?).with_context(|| entry.name.clone())?;
         out.insert(
             entry.name.clone(),
-            json!({"levels": levels(&own), "walls": walls, "floors": floors, "zones": zones(&own), "scrolls": scrolls(&own)}),
+            json!({"levels": levels(&own), "lights": lights(&own), "walls": walls, "floors": floors, "zones": zones(&own)}),
         );
     }
     if out.is_empty() {
@@ -203,8 +230,11 @@ mod tests {
         assert_eq!([list("thepit", "walls").len(), list("thepit", "floors").len()], [8, 1]);
         assert_eq!(list("thepit", "zones").len(), 4);
         assert_eq!(list("thepit", "zones")[0]["at"], json!([10.75, 0., 0.]));
+        let light = &list("livingforest", "lights")[0];
+        assert_eq!(light["scenery"][0].as_f64().map(|n| n as f32), Some(0.05));
+        assert_eq!(light["directed"].as_array().map(Vec::len), Some(2));
+        assert_eq!(list("dragonmountain", "lights").len(), 3);
         assert_eq!(["skytemple", "dragonmountain", "courtyard"].map(|id| list(id, "levels").len()), [4, 3, 1]);
-        assert!(list("fortress", "scrolls").iter().any(|s| s[0] == 110));
         Ok(())
     }
 }

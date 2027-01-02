@@ -2,8 +2,9 @@
 use crate::actor::{self, Actor};
 use crate::body::{self, Body};
 use crate::grip::Grip;
-use crate::ground::{Ground, Told};
+use crate::ground::{self, Ground, Lights, Told};
 use crate::ring::{self, world};
+use crate::scenery::{self, Moves as Moving};
 use anyhow::{Context, Result, anyhow, ensure};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use kumite_assets::console::formats::gltf_model::{self, ModelData};
@@ -351,6 +352,25 @@ pub enum Framing {
     Ring,
 }
 
+/// How much there is at a tick of what comes and goes: this many ticks away, this many there, and so many of 128 parts
+/// a tick in between.
+// shortcut: which of the script's two numbers is which is a guess; swap them if a recording shows it
+fn pulse(tick: u32, dark: u32, lit: u32, step: f32) -> f32 {
+    let fade = (128. / step).ceil();
+    let (dark, lit) = (dark as f32, lit as f32);
+    let t = tick as f32 % (dark + lit + 2. * fade);
+    ((t - dark) / fade).min((dark + lit + 2. * fade - t) / fade).clamp(0., 1.)
+}
+
+/// A mesh of the stage that something happens to.
+struct Thing {
+    id: u32,
+    points: Vec<Vertex>,
+    moves: Vec<Moving>,
+    /// On which levels it is there.
+    levels: Vec<bool>,
+}
+
 pub struct View {
     meshes: Vec<u32>,
     materials: u32,
@@ -370,9 +390,10 @@ pub struct View {
     /// The level in front of the camera, and the triangles of the floor of each.
     level: usize,
     floors: Vec<Vec<[Vec3; 3]>>,
-    /// The meshes of the stage, and how far the picture on each goes in a tick.
-    scenery: Vec<(u32, Vec<Vertex>, Option<Vec2>)>,
-    scrolls: Vec<(u32, f32, f32)>,
+    arena: String,
+    /// Of each level, if the pak has them.
+    lights: Vec<Lights>,
+    scenery: Vec<Thing>,
 }
 
 /// How many metres of a stage a finishing move leaves to see.
@@ -425,7 +446,8 @@ impl View {
             level: 0,
             floors: vec![],
             scenery: vec![],
-            scrolls: vec![],
+            arena: String::new(),
+            lights: vec![],
         };
         let (mut low, mut high) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
         let mut models = files.iter().map(|file| Self::decode(file)).collect::<Result<Vec<_>>>()?;
@@ -436,9 +458,11 @@ impl View {
             // A pak without the file has the old ring.
             view.floors = if let Some(told) = told {
                 view.ground = Arc::new(Ground::new(id, &told));
-                view.scrolls = told.scrolls;
+                view.arena = id.into();
                 let places: Vec<_> = view.ground.levels.iter().map(|l| l.origin).collect();
-                stage::place(&mut models, &places)
+                view.lights = told.lights;
+                let ambient = view.lights.first().map_or([0.; 3], |l| l.scenery);
+                stage::place(id, &mut models, &places, ambient)
             } else {
                 vec![stage::tidy(id, &mut models)]
             };
@@ -677,9 +701,12 @@ impl View {
             }
             let local: Vec<_> = indices.iter().map(|i| i - base).collect();
             let (material, soft_alpha) = p.texture.and_then(|i| materials.get(i)).copied().unwrap_or((white, false));
+            let object = stage::object(&model, p).filter(|_| ring);
+            let does: Vec<_> = object.iter().flat_map(|n| scenery::moves(&self.arena, *n)).collect();
+            let fades = does.iter().any(|d| matches!(d, Moving::Pulses(..)));
             let surface = if !model.joints.is_empty() {
                 Surface::Actor
-            } else if soft_alpha || vertices.iter().any(|v| v.color[3] < 0.98) {
+            } else if soft_alpha || fades || vertices.iter().any(|v| v.color[3] < 0.98) {
                 for v in vertices.iter_mut() {
                     v.material = [1.; 4];
                 }
@@ -689,17 +716,17 @@ impl View {
             };
             let id = self.meshes.len() as u32;
             let storm = self.storm.as_mut().filter(|_| ring).and_then(|s| s.of(tex));
-            let object = model.prim_node(p).rsplit_once('#').and_then(|n| n.1.parse::<u32>().ok());
-            let scroll = self.scrolls.iter().find(|s| ring && Some(s.0) == object).map(|s| Vec2::new(s.1, s.2));
+            let there = |level| object.is_none_or(|n| !scenery::hidden(&self.arena, level, n));
+            let levels: Vec<_> = (0..self.floors.len()).map(there).collect();
             let travels = ring && self.floors.len() > 1;
-            let moves = moving || storm.is_some() || scroll.is_some() || travels;
+            let moves = moving || storm.is_some() || !does.is_empty() || travels;
             ensure!(scene::mesh(id, material, surface, moves, vertices, &local), "Mesh rejected");
             self.meshes.push(id);
             if let Some(storm) = storm {
                 storm.push((id, vertices.to_vec()));
             }
-            if scroll.is_some() || travels {
-                self.scenery.push((id, vertices.to_vec(), scroll));
+            if ring && (!does.is_empty() || travels) {
+                self.scenery.push(Thing { id, points: vertices.to_vec(), moves: does, levels });
             }
             let twin = twin(&model, tex);
             parts.push(Part { id, vertices: range, material, surface, indices: local, cap, twin });
@@ -756,27 +783,61 @@ impl View {
     }
 
     /// Shows the level of the arena the round is on, and its moving pictures as they are at this tick.
-    fn scenery(&mut self, level: usize) {
+    fn scenery(&mut self, level: usize, eye: Vec3) {
         let new = level != self.level && level < self.floors.len();
         if new {
             let by = self.ground.levels[level].origin - self.ground.levels[self.level].origin;
             self.level = level;
             self.fx.floor = self.floors[level].clone();
-            for v in self.scenery.iter_mut().flat_map(|m| &mut m.1) {
+            for v in self.scenery.iter_mut().flat_map(|m| &mut m.points) {
                 v.pos = (Vec3::from(v.pos) - by).into();
             }
             if let Some(storm) = &mut self.storm {
                 storm.travel(by);
             }
         }
-        for (id, points, scroll) in &self.scenery {
-            if let Some(scroll) = scroll {
-                let by = (*scroll * self.tick as f32).fract();
-                let moved = points.iter().map(|v| Vertex { uv: (Vec2::from(v.uv) + by).into(), ..*v });
-                scene::mesh_move(*id, &moved.collect::<Vec<_>>());
-            } else if new {
-                scene::mesh_move(*id, points);
+        for thing in &self.scenery {
+            if thing.moves.is_empty() {
+                if new {
+                    scene::mesh_move(thing.id, &thing.points);
+                }
+                continue;
             }
+            let mut points = thing.points.clone();
+            let (low, high) = points.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(a, b), v| {
+                let p = Vec3::from(v.pos);
+                (a.min(p), b.max(p))
+            });
+            let middle = (low + high) * 0.5;
+            for does in &thing.moves {
+                let turn = match *does {
+                    Moving::Scrolls(u, v) => {
+                        let by = (Vec2::new(u, v) * self.tick as f32).fract();
+                        points.iter_mut().for_each(|p| p.uv = (Vec2::from(p.uv) + by).into());
+                        continue;
+                    }
+                    Moving::Pulses(dark, lit, step) => {
+                        let share = pulse(self.tick, dark, lit, step);
+                        points.iter_mut().for_each(|p| p.color[3] *= share);
+                        continue;
+                    }
+                    Moving::Turns(x, y, z) => {
+                        let by = Vec3::new(x, y, z) * self.tick as f32;
+                        Quat::from_euler(glam::EulerRot::XYZ, by.x, by.y, by.z)
+                    }
+                    Moving::Faces => {
+                        // The picture lies in the plane it was made in: from across that to the camera.
+                        let size = high - low;
+                        let across = if size.x > size.z { Vec3::Z } else { Vec3::X };
+                        let to = (eye - middle).with_y(0.).normalize_or(across);
+                        Quat::from_rotation_y(to.x.atan2(to.z) - across.x.atan2(across.z))
+                    }
+                };
+                for p in &mut points {
+                    p.pos = (middle + turn * (Vec3::from(p.pos) - middle)).into();
+                }
+            }
+            scene::mesh_move(thing.id, &points);
         }
     }
 
@@ -1116,7 +1177,6 @@ impl View {
                 lens = LENS;
             }
             self.tick = game.round.ticks;
-            self.scenery(game.round.level);
         }
         for (i, a) in self.animated.iter_mut().enumerate() {
             let actor = spar.filter(|game| i < game.round.players.len()).map(|game| Actor::of(game, i));
@@ -1152,6 +1212,9 @@ impl View {
                 self.fx.step(Some(&game.round), &cues, &joints, eye, ahead);
             }
         }
+        if let Some(game) = spar {
+            self.scenery(game.round.level, eye);
+        }
         let mut scene = Scene::new(eye.into(), self.center.into(), lens);
         scene.clip = [distance * 0.003, (distance * 30.).max(1200.)];
         scene.background = Some([19, 24, 32]);
@@ -1183,9 +1246,27 @@ impl View {
             });
             scene.ambient = [0.49, 0.49, 0.55];
             scene.lights[2] = Light { color: [0.30, 0.20, 0.12], toward: [0., 0.6, -0.8] };
+            // They stand still in the arena, whatever the camera does.
+            if let Some(told) = self.lights.get(self.level) {
+                scene.ambient = told.fighters;
+                scene.fill = [0.; 3];
+                let none = Light { color: [0.; 3], toward: [0., 1., 0.] };
+                scene.lights = std::array::from_fn(|i| {
+                    told.directed.get(i).map_or(none, |l| Light {
+                        color: [l[0], l[1], l[2]],
+                        toward: ground::toward(l[3], l[4]).into(),
+                    })
+                });
+                if let Some(shadow) = &mut scene.shadow {
+                    shadow.alpha = told.shadow[0];
+                    shadow.toward = ground::toward(told.shadow[1], told.shadow[2]).into();
+                }
+            }
         }
         scene.tick = self.tick;
         scene.meshes.clone_from(&self.meshes);
+        let gone: Vec<_> = self.scenery.iter().filter(|t| !t.levels[self.level]).map(|t| t.id).collect();
+        scene.meshes.retain(|id| !gone.contains(id));
         let spears: Vec<_> = (0..self.animated.len()).map(|i| spar.and_then(|game| self.spear(game, i, eye))).collect();
         for (i, line) in spears.iter().enumerate() {
             self.fx.rope(i, *line);

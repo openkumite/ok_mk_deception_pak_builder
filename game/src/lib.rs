@@ -10,6 +10,7 @@ mod online;
 mod presentation;
 mod ring;
 pub mod roster;
+mod scenery;
 pub mod shelf;
 pub mod sound;
 pub mod stage;

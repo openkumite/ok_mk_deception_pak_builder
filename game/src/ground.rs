@@ -20,8 +20,26 @@ pub struct Told {
     levels: Vec<[f32; 6]>,
     /// The number, both ends, the lowest and the highest.
     walls: Vec<[f32; 7]>,
-    /// An object, and how far its picture goes in a tick.
-    pub scrolls: Vec<(u32, f32, f32)>,
+    /// Of each level.
+    pub lights: Vec<Lights>,
+}
+
+/// The light of a level, as its script has it. Full is 1, before the console doubles that of the scenery.
+#[derive(Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Lights {
+    /// What all of the scenery gets beside what is painted on it.
+    pub scenery: [f32; 3],
+    pub fighters: [f32; 3],
+    /// The color, pitch and turn of those that shine on the fighters from a side.
+    pub directed: Vec<[f32; 5]>,
+    /// How dark it is, and the pitch and turn of the light that casts it.
+    pub shadow: [f32; 3],
+}
+
+/// Towards a light with this pitch and turn.
+pub fn toward(pitch: f32, turn: f32) -> Vec3 {
+    Vec3::new(-turn.sin() * pitch.cos(), pitch.sin(), -turn.cos() * pitch.cos())
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -58,13 +76,22 @@ pub struct Level {
     pub axis: Vec2,
     pub apart: f32,
     walls: Vec<Wall>,
+    /// What stands on it: where, and how wide from its middle.
+    things: Vec<(Vec2, f32)>,
     /// Of a level without walls.
     radius: f32,
 }
 
 impl Default for Level {
     fn default() -> Self {
-        Self { origin: Vec3::ZERO, axis: Vec2::X, apart: crate::ring::OPENING, walls: vec![], radius: 5090. }
+        Self {
+            origin: Vec3::ZERO,
+            axis: Vec2::X,
+            apart: crate::ring::OPENING,
+            walls: vec![],
+            things: vec![],
+            radius: 5090.,
+        }
     }
 }
 
@@ -76,6 +103,11 @@ impl Level {
 
     /// The same, so far from any wall.
     pub fn within(&self, from: Vec2, mut to: Vec2, margin: f32) -> Vec2 {
+        for (at, size) in &self.things {
+            if to.distance(*at) < size + margin {
+                to = at + (to - at).normalize_or((from - at).normalize_or(Vec2::Y)) * (size + margin);
+            }
+        }
         if self.walls.is_empty() {
             return to.clamp_length_max((self.radius - margin).max(0.));
         }
@@ -110,8 +142,14 @@ impl Level {
             return (inside.max(0.).sqrt() - along).max(0.);
         }
         let far = 100_000.;
+        let things = self.things.iter().filter_map(|(at, size)| {
+            let along = (at - from).dot(way);
+            let aside = (at - from - way * along).length();
+            (along > 0. && aside < *size).then_some(along - size)
+        });
+        let things = things.fold(far, f32::min).max(0.);
         let shares = self.walls.iter().filter_map(|w| w.crossed(from, from + way * far));
-        shares.fold(1., f32::min) * far
+        (shares.fold(1., f32::min) * far).min(things)
     }
 
     /// The wall somebody stands at, and the way out through it.
@@ -151,6 +189,20 @@ impl Ground {
             "reddragon" => 14_600.,
             _ => 10_000.,
         };
+        // The case of the armor, the gem, the statues and the gate: measured in the pictures of them.
+        let things: &[(f32, f32, f32)] = match id {
+            "beetlelair" => &[(-1., 1.85, 1.35)],
+            "reddragon" => &[(0., 0., 1.35)],
+            "yinyang" => &[
+                (-8.4, -5.7, 0.5),
+                (6.3, -7.4, 0.5),
+                (-4.9, 5.7, 0.5),
+                (10.8, 1.2, 0.5),
+                (6.2, 0., 0.4),
+                (-5.9, 0., 0.4),
+            ],
+            _ => &[],
+        };
         let of = |low: f32| {
             let far = |l: &[f32; 6]| (l[0] - low).abs();
             (0..told.levels.len()).min_by(|a, b| far(&told.levels[*a]).total_cmp(&far(&told.levels[*b])))
@@ -166,6 +218,7 @@ impl Ground {
                 axis: (b - a).normalize_or(Vec2::X),
                 apart: a.distance(b) * 1000.,
                 walls: closed(walls.filter(|w| w.a.distance(w.b) > 1.).collect()),
+                things: things.iter().filter(|_| n == 0).map(|t| (local(t.0, t.1), t.2 * 1000.)).collect(),
                 radius,
             }
         };
@@ -226,7 +279,7 @@ mod tests {
             [32., -9., 0., 9., 0., -20., -16.],
         ];
         let levels = vec![[0., -1.5, 0., 1.5, 0., 1.6], [-20., 1.5, 8., -1.5, 8., 1.6]];
-        Ground::new("room", &Told { levels, walls, scrolls: vec![] })
+        Ground::new("room", &Told { levels, walls, lights: vec![] })
     }
 
     #[test]
