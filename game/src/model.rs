@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use crate::book::Book;
 use crate::catalog::{Archive, Asset, Item, cycle};
+use crate::extras::{self, EXTRAS, Stands};
 use crate::fx::{self, Fx, Hold, Piece};
 use crate::moves::{self, Moves};
 use crate::shelf::{Kit, Shelf, twin};
@@ -324,7 +325,7 @@ fn within<'a>(given: impl Iterator<Item = &'a str>) -> Mat4 {
 }
 
 /// `with`: whether a vertex goes with a joint.
-fn pose(model: &ModelData, bones: &[Mat4], points: &mut [Vertex], with: impl Fn(usize, usize) -> bool) {
+pub fn pose(model: &ModelData, bones: &[Mat4], points: &mut [Vertex], with: impl Fn(usize, usize) -> bool) {
     for (i, (v, point)) in model.vertices.iter().zip(points).enumerate() {
         let mut pos = Vec3::ZERO;
         let mut normal = Vec3::ZERO;
@@ -369,6 +370,8 @@ struct Thing {
     moves: Vec<Moving>,
     /// On which levels it is there.
     levels: Vec<bool>,
+    /// Only by night, or only by day.
+    night: Option<bool>,
 }
 
 pub struct View {
@@ -394,6 +397,8 @@ pub struct View {
     /// Of each level, if the pak has them.
     lights: Vec<Lights>,
     scenery: Vec<Thing>,
+    /// What stands in the arena beside its scenery.
+    extras: Vec<Stands>,
     /// The picture of all fires, when there is one.
     fire: Option<u32>,
 }
@@ -449,6 +454,7 @@ impl View {
             level: 0,
             floors: vec![],
             scenery: vec![],
+            extras: vec![],
             arena: String::new(),
             lights: vec![],
         };
@@ -497,6 +503,14 @@ impl View {
         };
         let mut view = Self::load(&parts, Framing::Ring)?;
         view.animated.clear();
+        for extra in EXTRAS.iter().filter(|e| e.arena == arena.name) {
+            let Some(asset) = arena.models.iter().find(|m| m.name == extra.model) else { continue };
+            let model = Self::decode(asset)?;
+            if let Some(mesh) = view.add(model, &mut Vec3::default(), &mut Vec3::default(), true, true)? {
+                let parts = mesh.parts.into_iter().map(|p| (p.id, p.vertices)).collect();
+                view.extras.push(Stands::new(*extra, mesh.model, mesh.points, parts));
+            }
+        }
         let shelf = Shelf::open(&crate::read)?;
         // The clips of the finishing moves are with one more model, on the same bones.
         let mut deaths = shelf.clips("fatalityanims")?;
@@ -726,7 +740,12 @@ impl View {
             if does.iter().any(|d| matches!(d, Moving::Burns(_))) {
                 material = self.fire()?;
             }
-            let surface = if !model.joints.is_empty() {
+            // What stands in an arena has its light worked out with its pose.
+            let stands = ring && rigid;
+            let surface = if stands {
+                vertices.iter_mut().for_each(|v| v.material = [0., 1., 0., 0.]);
+                Surface::Scenery
+            } else if !model.joints.is_empty() {
                 Surface::Actor
             } else if soft_alpha || fades || vertices.iter().any(|v| v.color[3] < 0.98) {
                 for v in vertices.iter_mut() {
@@ -737,18 +756,32 @@ impl View {
                 Surface::Scenery
             };
             let id = self.meshes.len() as u32;
-            let storm = self.storm.as_mut().filter(|_| ring).and_then(|s| s.of(tex));
+            let storm = self.storm.as_mut().filter(|_| ring && !rigid).and_then(|s| s.of(tex));
             let there = |level| object.is_none_or(|n| !scenery::hidden(&self.arena, level, n));
             let levels: Vec<_> = (0..self.floors.len()).map(there).collect();
-            let travels = ring && self.floors.len() > 1;
+            let travels = ring && !rigid && self.floors.len() > 1;
             let moves = moving || storm.is_some() || !does.is_empty() || travels;
             ensure!(scene::mesh(id, material, surface, moves, vertices, &local), "Mesh rejected");
             self.meshes.push(id);
             if let Some(storm) = storm {
                 storm.push((id, vertices.to_vec()));
             }
-            if ring && (!does.is_empty() || travels) {
-                self.scenery.push(Thing { id, points: vertices.to_vec(), moves: does, levels });
+            let night = object.and_then(|n| scenery::night(&self.arena, n));
+            let dark = object.and_then(|n| scenery::dark(&self.arena, n));
+            if let Some(dark) = dark {
+                // The same once more, in the picture it has by night.
+                let bytes = crate::read(&format!("{}/{dark}.png", self.arena))?;
+                let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)?.into_rgba8();
+                let material = self.material([image.width(), image.height()], &image)?;
+                let id = self.meshes.len() as u32;
+                ensure!(scene::mesh(id, material, surface, moves, vertices, &local), "Mesh rejected");
+                self.meshes.push(id);
+                let (points, moves) = (vertices.to_vec(), does.clone());
+                self.scenery.push(Thing { id, points, moves, levels: levels.clone(), night: Some(true) });
+            }
+            if ring && (!does.is_empty() || travels || night.is_some() || dark.is_some()) {
+                let night = night.or(dark.map(|_| false));
+                self.scenery.push(Thing { id, points: vertices.to_vec(), moves: does, levels, night });
             }
             let twin = twin(&model, tex);
             parts.push(Part { id, vertices: range, material, surface, indices: local, cap, twin });
@@ -850,6 +883,17 @@ impl View {
                     Moving::Pulses(dark, lit, step) => {
                         let share = pulse(self.tick, dark, lit, step);
                         points.iter_mut().for_each(|p| p.color[3] *= share);
+                        continue;
+                    }
+                    Moving::Waves => {
+                        // shortcut: the program works out the cloth; this is made by eye
+                        let thin = if high.x - low.x < high.z - low.z { Vec3::X } else { Vec3::Z };
+                        for p in &mut points {
+                            let at = Vec3::from(p.pos);
+                            let along = at.dot(Vec3::ONE - thin - Vec3::Y);
+                            let wave = (self.tick as f32 * 0.045 + along * 0.8 - at.y * 0.9).sin();
+                            p.pos = (at + thin * wave * 0.05 * (high.y - at.y).min(2.)).into();
+                        }
                         continue;
                     }
                     Moving::Turns(x, y, z) => {
@@ -1229,6 +1273,7 @@ impl View {
         let distance = self.distance / self.zoom / aspect.clamp(0.3, 1.);
         let eye = self.center + Vec3::new(sin * flat, up, cos * flat) * distance;
         if let Some(game) = spar {
+            self.fx.dry = self.arena == "yinyang" && !extras::night(self.tick);
             self.maim(game, steps);
             let ahead = (self.center - eye).normalize_or(Vec3::NEG_Z);
             let cues: Vec<_> = self.animated.iter().map(|a| a.moves.cues.as_slice()).collect();
@@ -1253,8 +1298,25 @@ impl View {
                 self.fx.step(Some(&game.round), &cues, &joints, eye, ahead);
             }
         }
+        let night = extras::night(self.tick);
         if let Some(game) = spar {
             self.scenery(game.round.level, eye);
+            let falls = |t: u32| extras::night(t) && !extras::night(t.saturating_sub(1));
+            if self.arena == "yinyang" && (0..steps).any(|n| falls(self.tick.saturating_sub(n))) {
+                crate::sound::nightfall().play();
+            }
+            let origin = self.ground.levels[self.level].origin;
+            let fighters: Vec<_> =
+                (0..game.round.players.len()).map(|i| Actor::of(game, i).place().w_axis.truncate()).collect();
+            for stands in &mut self.extras {
+                for _ in 0..steps {
+                    stands.swing(&fighters, origin);
+                }
+                stands.show(self.tick, origin, self.lights.get(self.level));
+                for (id, points) in &stands.parts {
+                    scene::mesh_move(*id, &stands.points[points.clone()]);
+                }
+            }
         }
         let mut scene = Scene::new(eye.into(), self.center.into(), lens);
         scene.clip = [distance * 0.003, (distance * 30.).max(1200.)];
@@ -1268,6 +1330,9 @@ impl View {
             // near plane, even at the furthest zoom and steepest pitch.
             let floor = eye.y / (up + flat * 0.4_f32.tan()).max(0.001);
             scene.clip[0] = (distance - 1.95).min(floor * 0.97).max(0.05);
+            if self.arena == "yinyang" {
+                scene.background = Some(if night { [15; 3] } else { [8, 116, 113] });
+            }
             if game.dark > 0 {
                 // All that is far goes at once, the walls about them a little later.
                 let sight = SIGHT + 20. * (1. - game.dark as f32 / DUSK as f32).max(0.);
@@ -1314,7 +1379,12 @@ impl View {
         }
         scene.tick = self.tick;
         scene.meshes.clone_from(&self.meshes);
-        let gone: Vec<_> = self.scenery.iter().filter(|t| !t.levels[self.level]).map(|t| t.id).collect();
+        let other = |of: Option<bool>| of.is_some_and(|n| n != night);
+        let mut gone: Vec<_> =
+            self.scenery.iter().filter(|t| !t.levels[self.level] || other(t.night)).map(|t| t.id).collect();
+        for stands in self.extras.iter().filter(|s| other(s.extra.night)) {
+            gone.extend(stands.parts.iter().map(|p| p.0));
+        }
         scene.meshes.retain(|id| !gone.contains(id));
         let spears: Vec<_> = (0..self.animated.len()).map(|i| spar.and_then(|game| self.spear(game, i, eye))).collect();
         for (i, line) in spears.iter().enumerate() {

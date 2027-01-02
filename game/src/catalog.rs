@@ -84,6 +84,8 @@ impl Archive {
                     .filter(|m| match m.name.as_str() {
                         "BACKGROUND" | "TILES" | "OBJECTS" => true,
                         "SKY" => !self.map(),
+                        // What the scripts hang up where it was made.
+                        "SKYTEMPLE_BANNERS" | "KP_BANNERS" | "NB_LIGHTBEAMS" => true,
                         _ => false,
                     })
                     .collect(),

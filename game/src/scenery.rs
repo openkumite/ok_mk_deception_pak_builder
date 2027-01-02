@@ -14,6 +14,8 @@ pub enum Moves {
     Pulses(u32, u32, f32),
     /// A fire, whose picture goes on by this many frames.
     Burns(f32),
+    /// Cloth that hangs, in the wind.
+    Waves,
 }
 
 type Objects = &'static [(u32, u32)];
@@ -92,8 +94,8 @@ const HIDDEN: &[(&str, usize, Objects)] = &[
     ("slaughterhouse", 0, &[(30, 32), (180, 182), (185, 187)]),
     ("slaughterhouse", 1, &[(20, 20), (40, 41), (111, 117), (155, 155), (180, 182), (185, 187), (248, 250)]),
     ("dka", 0, &[(30, 37)]),
-    // Its other face, by night.
-    ("yinyang", 0, &[(6, 6), (90, 97), (99, 100), (171, 172), (181, 183), (185, 186), (190, 190)]),
+    // Its boats, which row by at times.
+    ("yinyang", 0, &[(181, 183)]),
 ];
 
 /// What burns in the arenas: their own picture of it stands still, or is none at all.
@@ -122,6 +124,9 @@ const MOVING: &[(&str, Objects, Moves)] = &[
     ("beetlelair", &[(95, 95)], Moves::Scrolls(0.0005, 0.0)),
     ("beetlelair", &[(300, 300)], Moves::Pulses(30, 50, 6.0)),
     ("beetlelair", &[(60, 60)], Moves::Pulses(30, 60, 3.0)),
+    ("skytemple", &[(1061, 1062)], Moves::Waves),
+    ("kuatanpalace", &[(1001, 1001)], Moves::Waves),
+    ("netherbelly", &[(1021, 1022)], Moves::Scrolls(0.0015, 0.0)),
     ("skytemple", &[(20, 31)], Moves::Faces),
     ("skytemple", &[(18, 18), (300, 303)], Moves::Pulses(30, 50, 6.0)),
     ("courtyard", &[(31, 32)], Moves::Faces),
@@ -188,6 +193,46 @@ pub fn copies(arena: &str, object: u32) -> Vec<[f32; 3]> {
         ("thepit", 31..=33) => BODIES[object as usize - 31].to_vec(),
         _ => vec![],
     }
+}
+
+/// The island's two faces: what is there only by day, and only by night.
+const DAY: Objects = &[(82, 88), (101, 102), (151, 151), (153, 153), (155, 155), (170, 170), (180, 180)];
+const NIGHT: Objects = &[(6, 6), (90, 97), (99, 100), (171, 172), (185, 186), (190, 190)];
+
+/// Whether an object is there only by night, or only by day.
+pub fn night(arena: &str, object: u32) -> Option<bool> {
+    if arena != "yinyang" {
+        return None;
+    }
+    among(NIGHT, object).then_some(true).or(among(DAY, object).then_some(false))
+}
+
+/// The picture that the script gives an object by night.
+pub fn dark(arena: &str, object: u32) -> Option<&'static str> {
+    if arena != "yinyang" {
+        return None;
+    }
+    Some(match object {
+        2 | 3 | 215 | 216 => "yy_b_sand",
+        1 => "yy_b_water",
+        4 => "yy_b_wetsand",
+        5 => "yy_b_dock",
+        232 => "yy_b_dockpost",
+        7 | 8 => "yy_b_statuehead",
+        55..=58 => "yy_b_grassoverlay",
+        202 | 203 => "yy_b_statue",
+        240 | 241 => "yy_b_gold",
+        206 => "yy_b_gong",
+        207 => "yy_b_torii01",
+        208 => "yy_b_torii02",
+        209 => "yy_b_torii_pilar",
+        210 => "yy_b_sky01",
+        211 => "yy_b_sky02",
+        212 => "yy_b_sky03",
+        213 => "yy_b_sky04",
+        225..=231 => "yy_b_rocks",
+        _ => return None,
+    })
 }
 
 fn among(objects: Objects, n: u32) -> bool {

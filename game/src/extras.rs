@@ -1,0 +1,265 @@
+//! What an arena's script puts up beside its scenery, as models of their own: trees that bend, flags in the wind, guards
+//! who walk their rounds and the hanged.
+use glam::{EulerRot, Mat4, Quat, Vec2, Vec3, Vec3Swizzles};
+use kumite_assets::console::formats::gltf_model::{self, Channel, Clip, ModelData, Track};
+use kumite_sdk::scene::Vertex;
+use std::f32::consts::PI;
+
+use crate::ground::{self, Lights};
+
+/// What one of them does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Does {
+    /// The clip with this in its name, at this speed.
+    Plays(&'static str, f32),
+    /// Its cloth is in the wind.
+    Waves,
+    /// He goes to and fro between -10 and 10, along x or along z.
+    Patrols,
+    /// He hangs on a rope of this length from his place.
+    Hangs(f32),
+    /// The rope itself.
+    Ropes(f32),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Extra {
+    pub arena: &'static str,
+    pub model: &'static str,
+    /// From the middle of the arena.
+    pub at: Vec3,
+    /// His pitch and his turn.
+    pub turn: Vec2,
+    pub does: Does,
+    /// Only by night, or only by day.
+    pub night: Option<bool>,
+}
+
+const fn extra(
+    arena: &'static str,
+    model: &'static str,
+    at: [f32; 3],
+    turn: [f32; 2],
+    does: Does,
+    night: Option<bool>,
+) -> Extra {
+    Extra { arena, model, at: Vec3::from_array(at), turn: Vec2::from_array(turn), does, night }
+}
+
+const DAY: Option<bool> = Some(false);
+const NIGHT: Option<bool> = Some(true);
+const NOOSE: Does = Does::Hangs(8.5);
+const ROPE: Does = Does::Ropes(8.5);
+
+/// From the scripts, with the numbers they have there.
+pub const EXTRAS: &[Extra] = &[
+    extra("yinyang", "YY_PALM_1", [-8.721, 0., -5.82], [6.183, 5.86], Does::Plays("TREE_SWAY_BIG", 0.45), DAY),
+    extra("yinyang", "YY_PALM_1", [9.893, 0., 0.857], [0., 4.968], Does::Plays("TREE_SWAY_BIG", 0.3), DAY),
+    extra("yinyang", "YY_PALM_2", [5.82, -0.027, -7.235], [0., 0.], Does::Plays("TREE_SWAY_SMALL", 0.35), DAY),
+    extra("yinyang", "YY_PALM_2", [-5.275, -0.048, 5.869], [0.014, 0.737], Does::Plays("TREE_SWAY_SMALL", 0.4), DAY),
+    extra("yinyang", "YY_SNAKE_1", [9.893, 0., 0.857], [6.196, 4.968], Does::Plays("SNAKE_SWAY_BIG", 0.6), NIGHT),
+    extra("yinyang", "YY_SNAKE_1", [-8.721, 0., -5.82], [6.183, 5.86], Does::Plays("SNAKE_SWAY_BIG", 0.5), NIGHT),
+    extra("yinyang", "YY_SNAKE_2", [5.82, -0.027, -7.235], [0., 0.], Does::Plays("SNAKE_SWAY_SMALL", 0.5), NIGHT),
+    extra(
+        "yinyang",
+        "YY_SNAKE_2",
+        [-5.275, -0.048, 5.869],
+        [0.014, 0.737],
+        Does::Plays("SNAKE_SWAY_SMALL", 0.6),
+        NIGHT,
+    ),
+    extra("fallingcliff", "FLAG_A", [8.758, -0.016, 5.258], [0., -0.38], Does::Waves, None),
+    extra("fallingcliff", "FLAG_A", [-9.58, -0.016, -2.558], [0., -0.251], Does::Waves, None),
+    extra("fallingcliff", "FLAG_B", [2.28, -0.016, 9.96], [0., 1.4], Does::Waves, None),
+    extra("fallingcliff", "FLAG_B", [-8.456, -0.016, 5.65], [0., 0.36], Does::Waves, None),
+    extra("fallingcliff", "FLAG_C", [7.319, -0.016, -6.927], [0., -0.905], Does::Waves, None),
+    extra("fallingcliff", "FLAG_C", [-3.263, -0.016, -7.806], [0., -0.066], Does::Waves, None),
+    extra("courtyard", "CY_MGUARD", [11.25, 0.75, -11.25], [0., 0.], Does::Patrols, None),
+    extra("courtyard", "CY_MGUARD", [-11.25, 0.75, 8.], [0., PI], Does::Patrols, None),
+    extra("courtyard", "CY_MGUARD", [-11.25, 0.75, -12.5], [0., PI / 2.], Does::Patrols, None),
+    extra("courtyard", "CY_MGUARD", [4., 0.75, 12.5], [0., -PI / 2.], Does::Patrols, None),
+    extra("netherbelly", "NB_SLAVE_WITH", [0., 10., 0.], [0., -1.047], NOOSE, None),
+    extra("netherbelly", "NB_SLAVE_WITH", [0., 10., -6.], [0., -PI], NOOSE, None),
+    extra("netherbelly", "NB_SLAVE_WITH", [0., 10., 6.], [0., PI], NOOSE, None),
+    extra("netherbelly", "ROPE", [0., 10., 0.], [0., 0.], ROPE, None),
+    extra("netherbelly", "ROPE", [0., 10., -6.], [0., 0.], ROPE, None),
+    extra("netherbelly", "ROPE", [0., 10., 6.], [0., 0.], ROPE, None),
+];
+
+/// How fast a guard walks and turns, in a tick.
+const PACE: f32 = 0.017;
+const SPIN: f32 = 0.04;
+const BEAT: f32 = 10.;
+/// The guards are larger than life.
+const LARGE: f32 = 1.25;
+
+/// How long it is day, or night, at the least and at the most.
+const PHASE: [u32; 2] = [300, 600];
+
+/// Whether it is night on the island: the script leaves to chance when it falls. The same for all who play.
+pub fn night(tick: u32) -> bool {
+    let (mut from, mut n) = (60, 1_u32);
+    loop {
+        let any = n.wrapping_mul(2_654_435_761) >> 16;
+        from += (any % PHASE[1]).max(PHASE[0]);
+        if tick < from {
+            return n.is_multiple_of(2);
+        }
+        n += 1;
+    }
+}
+
+/// Where a guard is at a tick, and which way he goes.
+fn patrol(e: &Extra, tick: u32) -> (Vec3, f32) {
+    let way = Quat::from_rotation_y(e.turn.y) * Vec3::Z;
+    let (walk, spin) = (2. * BEAT / PACE, PI / SPIN);
+    // How far along his first way he has come, from its beginning.
+    let begun = (e.at.dot(way) + BEAT) / PACE;
+    let t = (begun + tick as f32).rem_euclid(2. * (walk + spin));
+    let (back, t) = (t >= walk + spin, t % (walk + spin));
+    let (gone, turned) = (t.min(walk) * PACE, (t - walk).max(0.) * SPIN);
+    let along = if back { BEAT - gone } else { gone - BEAT };
+    (e.at - way * e.at.dot(way) + way * along, e.turn.y + turned + if back { PI } else { 0. })
+}
+
+/// The wind in a flag: every piece of its cloth turns a little later than the one above it.
+// shortcut: the program works out the cloth; this is made by eye
+fn wind(model: &ModelData) -> Clip {
+    const STEPS: usize = 16;
+    let cloth = |n: &usize| model.nodes[*n].name.starts_with("bone_20");
+    let channels = model.joints.iter().filter(|n| cloth(n)).enumerate().map(|(i, &node)| {
+        let turns = (0..=STEPS).map(|k| {
+            let at = k as f32 / STEPS as f32 * 2. * PI - i as f32 * 0.9;
+            let by = Quat::from_euler(EulerRot::XYZ, at.sin() * 0.07, (at * 2.).sin() * 0.05, at.cos() * 0.09);
+            model.nodes[node].r * by
+        });
+        let times = (0..=STEPS).map(|k| k as f32 / STEPS as f32 * 2.4);
+        Channel { node, times: times.collect(), track: Track::R(turns.collect()) }
+    });
+    Clip { duration: 2.4, channels: channels.collect() }
+}
+
+/// One that is in the ring.
+pub struct Stands {
+    pub extra: Extra,
+    pub model: ModelData,
+    pub points: Vec<Vertex>,
+    /// Its meshes, each with its corners.
+    pub parts: Vec<(u32, std::ops::Range<usize>)>,
+    clip: Option<Clip>,
+    /// How far the lower end of what hangs is off its place, and how fast that goes.
+    off: Vec2,
+    speed: Vec2,
+}
+
+impl Stands {
+    pub fn new(extra: Extra, model: ModelData, points: Vec<Vertex>, parts: Vec<(u32, std::ops::Range<usize>)>) -> Self {
+        let name = match extra.does {
+            Does::Plays(name, _) => name,
+            Does::Patrols => "GUARDWALK",
+            Does::Hangs(_) => "HANGMAN",
+            Does::Waves | Does::Ropes(_) => "-",
+        };
+        let clip = model.clips.iter().find(|c| c.0.contains(name)).map(|c| c.1.clone());
+        let clip = if extra.does == Does::Waves { Some(wind(&model)) } else { clip };
+        Self { extra, model, points, parts, clip, off: Vec2::ZERO, speed: Vec2::ZERO }
+    }
+
+    /// A tick of what hangs: those who fight push it out of their way.
+    // shortcut: the script's push (0.008) and pull (0.0035) in a pendulum of our own
+    pub fn swing(&mut self, fighters: &[Vec3], origin: Vec3) {
+        if !matches!(self.extra.does, Does::Hangs(_) | Does::Ropes(_)) {
+            return;
+        }
+        let at = (self.extra.at - origin).xz();
+        for who in fighters {
+            let from = at + self.off - who.xz();
+            if who.y.abs() < 2. && from.length() < 0.5 {
+                self.speed += from.normalize_or(Vec2::X) * 0.008;
+            }
+        }
+        self.speed = (self.speed - self.off * 0.0035) * 0.992;
+        self.off = (self.off + self.speed).clamp_length_max(2.);
+    }
+
+    /// Puts its corners where they are at this tick, in the light of the level.
+    pub fn show(&mut self, tick: u32, origin: Vec3, light: Option<&Lights>) {
+        let Extra { at, turn, does, .. } = self.extra;
+        let speed = if let Does::Plays(_, speed) = does { speed } else { 1. };
+        let long = self.clip.as_ref().map_or(1., |c| c.duration.max(0.01));
+        let time = (tick as f32 / 60. * speed) % long;
+        let bones = gltf_model::pose(&self.model, self.clip.as_ref(), time, false);
+        let upright =
+            |at: Vec3, turn: Vec2| Mat4::from_translation(at) * Mat4::from_euler(EulerRot::YXZ, turn.y, turn.x, 0.);
+        let swung = |long: f32| {
+            let way = Vec3::new(self.off.x, -long, self.off.y).normalize();
+            Mat4::from_translation(at) * Mat4::from_quat(Quat::from_rotation_arc(Vec3::NEG_Y, way))
+        };
+        let place = match does {
+            Does::Plays(..) | Does::Waves => upright(at, turn),
+            Does::Patrols => {
+                let (at, turn) = patrol(&self.extra, tick);
+                upright(at, Vec2::new(0., turn)) * Mat4::from_scale(Vec3::splat(LARGE))
+            }
+            Does::Ropes(long) => {
+                let low = self.model.vertices.iter().map(|v| v.pos[1]).fold(0., f32::min);
+                swung(long) * Mat4::from_scale(Vec3::new(1., long / low.abs().max(0.1), 1.))
+            }
+            Does::Hangs(long) => {
+                // The rope ends at his neck.
+                let neck = self.model.joints.iter().position(|&n| self.model.nodes[n].name == "bone_0008");
+                let neck =
+                    neck.map_or(Vec3::ZERO, |n| (bones[n] * self.model.inverse_bind[n].inverse()).w_axis.truncate());
+                swung(long)
+                    * Mat4::from_translation(Vec3::NEG_Y * long)
+                    * upright(Vec3::ZERO, turn)
+                    * Mat4::from_translation(-neck)
+            }
+        };
+        let place = Mat4::from_translation(-origin) * place;
+        crate::model::pose(&self.model, &bones, &mut self.points, |_, _| true);
+        for p in &mut self.points {
+            p.pos = place.transform_point3(p.pos.into()).into();
+            let up = place.transform_vector3(Vec3::from_slice(&p.normal)).normalize_or_zero();
+            // (16: it takes the fog of a finishing move, as all of the stage)
+            p.normal = up.extend(16.).into();
+            let Some(light) = light else { continue };
+            let mut all = Vec3::from(light.fighters);
+            for l in &light.directed {
+                all += Vec3::new(l[0], l[1], l[2]) * up.dot(ground::toward(l[3], l[4])).max(0.);
+            }
+            p.color[..3].copy_from_slice(&(all * 2.).min(Vec3::ONE).to_array());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_guard_walks_to_and_fro() {
+        for e in EXTRAS.iter().filter(|e| e.does == Does::Patrols) {
+            let mut last = patrol(e, 0).0;
+            assert!(last.distance(e.at) < 1.3, "{last}");
+            for tick in 1..3000 {
+                let (at, turn) = patrol(e, tick);
+                assert!(at.distance(last) < PACE * 1.1);
+                let went = at - last;
+                if went.length() > PACE * 0.9 {
+                    assert!((Quat::from_rotation_y(turn) * Vec3::Z).dot(went) > 0.);
+                }
+                assert!(at.with_y(0.).abs().max_element() < 12.6);
+                last = at;
+            }
+        }
+    }
+
+    #[test]
+    fn night_follows_day() {
+        assert!(!night(0) && !night(359));
+        let changes: Vec<u32> = (1..6000).filter(|t| night(*t) != night(t - 1)).collect();
+        assert!(changes.windows(2).all(|w| (300..=600).contains(&(w[1] - w[0]))), "{changes:?}");
+        assert!(changes.len() > 9);
+    }
+}

@@ -209,6 +209,8 @@ pub struct Fx {
     pub floor: Vec<[Vec3; 3]>,
     /// Ticks to the next lightning over the stage, below zero while it lasts.
     pub storm: i32,
+    /// No rain now: it is for the dark hours here.
+    pub dry: bool,
 }
 
 /// Quads a texture has room for: the rain needs 800, the blood of a body cut in two more.
@@ -313,9 +315,7 @@ impl Fx {
                 Effect { file: format!("{id}/rope"), life: 1., most: 400., size: [0.08; 2], ..Effect::default() };
             fx.define(owner, "rope", rope, read, paint)?;
         }
-        // The island has rain for its dark hours, but only its sunny ones are shown.
-        let dry = owners.iter().any(|o| o.1 == "yinyang");
-        for name in ["rain", "snow", "rain_splash_anim4x4_z", "snow_splash"].into_iter().filter(|_| !dry) {
+        for name in ["rain", "snow", "rain_splash_anim4x4_z", "snow_splash"] {
             fx.start(STAGE, name, At::Place(Vec3::ZERO), f32::INFINITY);
         }
         Ok(fx)
@@ -593,6 +593,9 @@ impl Fx {
         let place = |who, joint| joints(who, joint).w_axis.truncate();
         let mut sources = std::mem::take(&mut self.sources);
         for s in &mut sources {
+            if self.dry && s.ends == f32::INFINITY {
+                continue;
+            }
             let (rate, around, most) = {
                 let e = &self.kinds[s.kind].0;
                 (e.rate, e.around, e.most)

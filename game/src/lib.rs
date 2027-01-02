@@ -2,6 +2,7 @@
 mod actor;
 mod body;
 mod book;
+mod extras;
 mod grip;
 mod ground;
 mod moves;

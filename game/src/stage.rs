@@ -15,7 +15,7 @@ fn loose(id: &str, object: Option<u32>, name: &str, count: u32) -> bool {
     matches!(
         (id, object),
         ("lower_mines", Some(47..=50)) | ("darkprison", Some(152 | 153)) | ("slaughterhouse", Some(9))
-    ) || ["kon_z_", "dka_artifact", "yy_b_", "dka_claw"].iter().any(|s| name.starts_with(s))
+    ) || ["kon_z_", "dka_artifact", "yy_b_dock", "dka_claw"].iter().any(|s| name.starts_with(s))
         || matches!(name, "bl_beetle" | "bl_hole2" | "bl_thoraxe" | "good_warning" | "bad_warning" | "dka_gem")
         || matches!(name, "cy_shadow" | "cp_bladed" | "yy_g_boat" | "st_bolt" | "st_electric" | "warhammer")
         || name == "lm_rock1" && count < 150
@@ -23,7 +23,10 @@ fn loose(id: &str, object: Option<u32>, name: &str, count: u32) -> bool {
 
 /// The number that the arena's script has for an object.
 pub fn object(model: &ModelData, p: &Prim) -> Option<u32> {
-    model.prim_node(p).rsplit_once('#')?.1.parse().ok()
+    let (name, n) = model.prim_node(p).rsplit_once('#')?;
+    // Models that are put up beside the scenery have numbers of their own.
+    let beside = ["skytemple_banners", "kp_banners", "nb_lightbeams"].contains(&name);
+    Some(n.parse::<u32>().ok()? + if beside { 1000 } else { 0 })
 }
 
 /// What is painted on the scenery and what the arena gives all of it, doubled as on the console, and at most full.

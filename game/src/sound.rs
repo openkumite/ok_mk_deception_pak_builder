@@ -61,6 +61,10 @@ pub fn thunder(any: u32) -> Call {
     call(312 + any % 6, 0.5, None)
 }
 
+pub fn nightfall() -> Call {
+    call(354, 0.6, None)
+}
+
 /// The throw of the spear is recorded four times as quiet as the others.
 fn level(id: &str) -> f32 {
     if id == "711" { 2.8 } else { 0.8 }
